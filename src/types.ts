@@ -54,3 +54,58 @@ export interface WidgetPreferences {
   autoRotateSeconds: number;
   language: Language;
 }
+
+/** Read-only "this Mac" status from `get_machine_status`. `null` fields mean that probe failed. */
+export type UnityKind = "build" | "script" | "editor";
+
+export interface UnityProcess {
+  pid: number;
+  project: string | null;
+  kind: UnityKind;
+  method: string | null;
+  elapsedSeconds: number;
+  memoryBytes: number;
+}
+
+export interface MachineStatus {
+  memoryUsedPercent: number | null;
+  disk: { freeBytes: number; totalBytes: number } | null;
+  unity: UnityProcess[] | null;
+}
+
+/** One live Claude Code terminal from `get_claude_windows` (see src-tauri/src/claude_windows.rs). */
+export type ClaudeWindowState = "needsYou" | "approval" | "external" | "working" | "idle";
+
+/** What an "external" window waits on. */
+export type ExternalTag = "打包" | "建模" | "出图" | "Unity" | "Kimi" | "Codex";
+
+export interface ClaudeWindow {
+  tty: string;
+  pid: number;
+  /** Which CLI runs in this terminal; missing means Claude (older builds). */
+  agent?: "claude" | "codex";
+  name: string;
+  state: ClaudeWindowState;
+  /** Unix seconds the current state began; `null` when idle was only inferred. */
+  since: number | null;
+  /** Running subagents + long-running shells under this window. */
+  background: number;
+  /** For "external": what it waits on. */
+  external: ExternalTag | null;
+  /** First 40 characters of the user's last instruction to this window. */
+  lastPrompt: string | null;
+}
+
+/** Machine-wide long jobs, whoever started them. */
+export interface MachineJobs {
+  unity: number;
+  codex: number;
+}
+
+export interface ClaudeWindowsReport {
+  windows: ClaudeWindow[];
+  machine: MachineJobs;
+}
+
+/** Result codes of `focus_terminal_tab`. */
+export type FocusTabResult = "ok" | "notfound" | "notrunning" | "denied" | "failed";

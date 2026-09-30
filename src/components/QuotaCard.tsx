@@ -2,7 +2,9 @@ import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent as R
 import { clampPercent, formatResetTime, hoursUntilReset, preferredWindow, quotaTier, RESET_DOT_COUNT } from "../lib/format";
 import { copy, normalizeLanguage } from "../lib/i18n";
 import type { CSSProperties } from "react";
-import type { Language, ProviderDescriptorDto, ProviderSnapshot } from "../types";
+import type { Language, MachineStatus, ProviderDescriptorDto, ProviderSnapshot } from "../types";
+import { dangerHeightPercent, dangerTier, diskDanger, memoryDanger, orbMachineSummary, type OrbBadge } from "../lib/machine";
+import { MachineCard } from "./MachineCard";
 
 /** Descriptors keyed by provider id, as handed down from the Rust registry. */
 export type ProviderDescriptorMap = Record<string, ProviderDescriptorDto>;
@@ -15,6 +17,12 @@ interface Props {
   expanded?: boolean;
   language?: Language;
   descriptors?: ProviderDescriptorMap;
+  /** Small corner badge for the "this Mac" status; `null`/absent hides it. */
+  badge?: OrbBadge | null;
+  /** Feeds the two rails (left = memory, right = disk); `null`/absent leaves both as empty tracks. */
+  machine?: MachineStatus | null;
+  /** Right-click (the orb's size menu). */
+  onContextMenu?: () => void;
 }
 
 interface DetailsProps {
@@ -23,6 +31,8 @@ interface DetailsProps {
   onToggleExpanded: () => void;
   language?: Language;
   descriptors?: ProviderDescriptorMap;
+  /** The "this Mac" card; `undefined` leaves it out entirely, `null` shows it still loading. */
+  machine?: MachineStatus | null;
 }
 
 /**
@@ -43,14 +53,40 @@ function accentStyle(snapshot: ProviderSnapshot, descriptors?: ProviderDescripto
   return accent ? ({ "--provider-accent": accent } as CSSProperties) : undefined;
 }
 
-/** The edge is the persistent visual form of the weekly total, even when weekly drives the figure. */
+/** The weekly total is no longer drawn on a rail; it only feeds the hover readout. */
 function weeklyEdgePercent(snapshot: ProviderSnapshot): number | null {
   return snapshot.weeklyWindow ? clampPercent(snapshot.weeklyWindow.remainingPercent) : null;
 }
 
-/** Reveal the original rounded edge bottom-up without scaling or deforming either corner. */
+/** Reveal the detail panel's rounded edge bottom-up without scaling or deforming either corner. */
 function weeklyRevealStyle(percent: number): CSSProperties {
   return { "--weekly-hidden": `${100 - percent}%` } as CSSProperties;
+}
+
+/** Orb inner box (80px minus its 1px borders) and corner radius, for placing the tier dot. */
+const ORB_INNER = 78;
+const ORB_RADIUS = 28;
+
+/**
+ * One side of the edge glow. Calm (v < 70) draws nothing at all. From 70 up the side's inner edge
+ * gets a soft tier-coloured glow, confined to the outer quarter of the orb and growing with v,
+ * plus one small dot at the height the danger scale gives that v.
+ */
+function OrbGlow({ side, danger }: { side: "left" | "right"; danger: number | null }) {
+  if (danger === null || danger < 70) return null;
+  const tier = dangerTier(danger);
+  const k = Math.min(1, (danger - 70) / 30);
+  const y = Math.max(11, ORB_INNER * (1 - dangerHeightPercent(danger) / 100));
+  const cornerInset = y < ORB_RADIUS ? ORB_RADIUS - Math.sqrt(ORB_RADIUS ** 2 - (ORB_RADIUS - y) ** 2) : 0;
+  const x = 5.2 + cornerInset;
+  const pulse = danger >= 98 ? " orb-glow--pulse" : "";
+  const data = { "data-side": side === "left" ? "memory" : "disk", "data-danger": Math.round(danger) };
+  return (
+    <>
+      <span className={`orb-glow orb-glow--${side} orb-glow--${tier}${pulse}`} style={{ "--k": k } as CSSProperties} aria-hidden="true" {...data} />
+      <i className={`orb-dot orb-dot--${tier}${pulse}`} style={{ top: `${y}px`, [side]: `${x}px` } as CSSProperties} aria-hidden="true" />
+    </>
+  );
 }
 
 function useClickOrDrag(onActivate: () => void, onDrag: () => void | Promise<void>) {
@@ -119,7 +155,7 @@ function useDrag(onDrag: () => void | Promise<void>) {
   return { onPointerDown, onPointerMove, onPointerUp: reset, onPointerCancel: reset };
 }
 
-export const QuotaOrb = memo(function QuotaOrb({ snapshot, onDrag, onHover, onToggleExpanded, expanded = false, language = "zh-CN", descriptors }: Props) {
+export const QuotaOrb = memo(function QuotaOrb({ snapshot, onDrag, onHover, onToggleExpanded, expanded = false, language = "zh-CN", descriptors, badge = null, machine = null, onContextMenu }: Props) {
   const [idle, setIdle] = useState(false);
   const idleTimer = useRef<number | null>(null);
   const activeLanguage = normalizeLanguage(language);
@@ -144,6 +180,14 @@ export const QuotaOrb = memo(function QuotaOrb({ snapshot, onDrag, onHover, onTo
     };
   }, [snapshot?.provider, startIdleTimer]);
 
+  // The click-through loop took the mouse away (cursor left every drawn shape). WebKit will not
+  // see a mouseleave in that case, so run the leave path from the app-level signal instead.
+  useEffect(() => {
+    const onOutside = () => startIdleTimer();
+    window.addEventListener("cc-pointer-outside", onOutside);
+    return () => window.removeEventListener("cc-pointer-outside", onOutside);
+  }, [startIdleTimer]);
+
   const handleMouseEnter = () => {
     if (idleTimer.current !== null) window.clearTimeout(idleTimer.current);
     setIdle(false);
@@ -159,12 +203,18 @@ export const QuotaOrb = memo(function QuotaOrb({ snapshot, onDrag, onHover, onTo
 
   const t = copy[activeLanguage];
   const weeklyLabel = activeLanguage === "en" ? "weekly" : "周额度";
+  const machineSummary = orbMachineSummary(machine, activeLanguage);
+  const machineClause = machineSummary ? `${t.clauseSeparator}${machineSummary}` : "";
   const ariaLabel = available
-    ? `${snapshot.displayName} ${t.availableLabel(percent, selected.kind)}${weeklyPercent !== null && selected.kind !== "weekly" ? `${t.clauseSeparator}${weeklyLabel} ${weeklyPercent}%` : ""}${t.clauseSeparator}${t.expandDetails}`
-    : `${t.unavailableStatus}${t.clauseSeparator}${t.expandDetails}`;
+    ? `${snapshot.displayName} ${t.availableLabel(percent, selected.kind)}${weeklyPercent !== null && selected.kind !== "weekly" ? `${t.clauseSeparator}${weeklyLabel} ${weeklyPercent}%` : ""}${machineClause}${t.clauseSeparator}${t.expandDetails}`
+    : `${t.unavailableStatus}${machineClause}${t.clauseSeparator}${t.expandDetails}`;
   const tier = quotaTier(percent);
+  const handleContextMenu = onContextMenu
+    ? (event: { preventDefault: () => void }) => { event.preventDefault(); onContextMenu(); }
+    : undefined;
 
   return (
+    <>
     <main
       className={`quota-orb${snapshot ? "" : " quota-orb--empty"} quota-orb--tier-${tier}${idle ? " quota-orb--idle" : ""}`}
       style={snapshot ? accentStyle(snapshot, descriptors) : undefined}
@@ -174,17 +224,17 @@ export const QuotaOrb = memo(function QuotaOrb({ snapshot, onDrag, onHover, onTo
       role="button"
       tabIndex={0}
       aria-label={ariaLabel}
+      title={machineSummary || undefined}
       aria-expanded={expanded}
       aria-controls="quota-details-panel"
       // The panel has no collapse button, so the orb stays the focus target in both states: it is
       // what toggles the panel, and Escape is handled globally while expanded.
       data-cc-focus-target="true"
+      data-hit-region="true"
+      onContextMenu={handleContextMenu}
     >
-      {weeklyPercent !== null ? (
-        <span className="orb-weekly-edge" aria-hidden="true">
-          <i style={weeklyRevealStyle(weeklyPercent)} />
-        </span>
-      ) : null}
+      <OrbGlow side="left" danger={memoryDanger(machine)} />
+      <OrbGlow side="right" danger={diskDanger(machine)} />
       {available ? (
         <section className="orb-metric" role="progressbar" aria-label={ariaLabel} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
           <span className="orb-source">{providerAbbreviation(snapshot, descriptors)}<i aria-hidden="true" />{selected.kind === "weekly" ? "W" : "5H"}</span>
@@ -204,6 +254,25 @@ export const QuotaOrb = memo(function QuotaOrb({ snapshot, onDrag, onHover, onTo
         <section className="orb-empty" aria-live="polite"><span>CC</span><strong>—</strong></section>
       )}
     </main>
+    {/* A sibling of the orb, not a child: the orb clips to its rounded corners, and the badge has
+        to sit across that corner. It shares the orb's click/drag handlers, so the part of the
+        badge outside the orb's rounded corner behaves exactly like the orb. */}
+    {badge ? (
+      <span
+        className={`orb-badge${badge.alert ? " orb-badge--alert" : ""}`}
+        role="status"
+        aria-label={t.machineBadge(badge.count, badge.alert)}
+        data-hit-region="true"
+        onPointerDown={interactions.onPointerDown}
+        onPointerMove={interactions.onPointerMove}
+        onPointerUp={interactions.onPointerUp}
+        onPointerCancel={interactions.onPointerCancel}
+        onContextMenu={handleContextMenu}
+      >
+        {badge.label}
+      </span>
+    ) : null}
+    </>
   );
 });
 
@@ -229,7 +298,7 @@ function backdropGlow(snapshots: ProviderSnapshot[], descriptors?: ProviderDescr
   return { backgroundImage: layers.join(", ") };
 }
 
-export const QuotaDetails = memo(function QuotaDetails({ snapshots, onDrag, onToggleExpanded, language = "zh-CN", descriptors }: DetailsProps) {
+export const QuotaDetails = memo(function QuotaDetails({ snapshots, onDrag, onToggleExpanded, language = "zh-CN", descriptors, machine }: DetailsProps) {
   const activeLanguage = normalizeLanguage(language);
   const dragInteractions = useDrag(onDrag);
   const labels = activeLanguage === "en"
@@ -250,6 +319,7 @@ export const QuotaDetails = memo(function QuotaDetails({ snapshots, onDrag, onTo
     <main
       id="quota-details-panel"
       className="quota-details"
+      data-hit-region="true"
       {...dragInteractions}
       aria-label={labels.title}
     >
@@ -341,6 +411,7 @@ export const QuotaDetails = memo(function QuotaDetails({ snapshots, onDrag, onTo
           );
         }) : <p className="details-loading">{labels.loading}</p>}
       </div>
+      {machine !== undefined ? <MachineCard status={machine} language={activeLanguage} /> : null}
     </main>
   );
 });

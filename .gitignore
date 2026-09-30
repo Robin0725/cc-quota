@@ -29,3 +29,6 @@ credentials.json
 token.json
 /效果/
 /CC协作记录/
+
+# 本机取证截图、日志、打好的安装包（09-30：不进 git）
+artifacts/

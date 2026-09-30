@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>CC Quota 点击某个 Claude 窗口时，需要控制「终端」把那个标签页切到最前面。 / CC Quota brings the matching Terminal tab to the front when you click a Claude window.</string>
+</dict>
+</plist>

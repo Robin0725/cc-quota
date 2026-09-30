@@ -115,24 +115,42 @@ describe("floating widget interactions", () => {
     }
   });
 
-  it("turns the orb's rounded edge into a weekly reveal and keeps the exact hover readout", () => {
+  it("keeps the weekly figure as a hover readout only, with no rail of its own", () => {
     const { container } = render(<QuotaOrb snapshot={codex} onDrag={() => undefined} onHover={() => undefined} onToggleExpanded={() => undefined} />);
 
-    expect(container.querySelector<HTMLElement>(".orb-weekly-edge i")?.style.getPropertyValue("--weekly-hidden")).toBe("28%");
+    expect(container.querySelector(".orb-weekly-edge")).toBeNull();
     expect(container.querySelector(".orb-weekly-readout")?.textContent).toBe("周 72%");
     expect(screen.getByRole("button").getAttribute("aria-label")).toContain("周额度 72%");
   });
 
-  it("does not put weekly severity on the orb's provider rail", () => {
-    const weeklyCritical: ProviderSnapshot = { ...kimicode, weeklyWindow: { ...kimicode.weeklyWindow!, remainingPercent: 4 } };
-    const descriptors = { kimicode: { id: "kimicode", displayName: "Kimi Code", abbreviation: "KM", accentHex: "#7c5cd6" } };
-    const { container } = render(
-      <QuotaOrb snapshot={weeklyCritical} descriptors={descriptors} onDrag={() => undefined} onHover={() => undefined} onToggleExpanded={() => undefined} />,
-    );
+  it("glows the left edge for memory and the right for disk, with real numbers in the label", () => {
+    const machine = { memoryUsedPercent: 85, disk: { freeBytes: 20e9, totalBytes: 460e9 }, unity: [] };
+    const { container } = render(<QuotaOrb snapshot={codex} machine={machine} onDrag={() => undefined} onHover={() => undefined} onToggleExpanded={() => undefined} />);
 
-    expect(container.querySelector(".orb-weekly-edge")?.className).toBe("orb-weekly-edge");
-    expect(container.querySelector<HTMLElement>(".orb-weekly-edge i")?.style.getPropertyValue("--weekly-hidden")).toBe("96%");
-    expect(container.querySelector<HTMLElement>(".quota-orb")?.style.getPropertyValue("--provider-accent")).toBe("#7c5cd6");
+    const left = container.querySelector<HTMLElement>('.orb-glow[data-side="memory"]')!;
+    const right = container.querySelector<HTMLElement>('.orb-glow[data-side="disk"]')!;
+    expect(left.className).toContain("orb-glow--left");
+    expect(left.className).toContain("orb-glow--orange");
+    expect(right.className).toContain("orb-glow--right");
+    expect(right.className).toContain("orb-glow--orange");
+    expect(left.style.getPropertyValue("--k")).toBe("0.5");
+    expect(container.querySelectorAll(".orb-dot")).toHaveLength(2);
+    expect(screen.getByRole("button").getAttribute("aria-label")).toContain("内存 85% · 硬盘剩 20 G");
+  });
+
+  it("draws nothing when calm or without data, and pulses only at 98 and above", () => {
+    const calm = { memoryUsedPercent: 46, disk: { freeBytes: 61e9, totalBytes: 460e9 }, unity: [] };
+    const { container, rerender } = render(<QuotaOrb snapshot={codex} machine={calm} onDrag={() => undefined} onHover={() => undefined} onToggleExpanded={() => undefined} />);
+    expect(container.querySelector(".orb-glow, .orb-dot")).toBeNull();
+
+    const critical = { memoryUsedPercent: 99, disk: { freeBytes: 12e9, totalBytes: 460e9 }, unity: [] };
+    rerender(<QuotaOrb snapshot={codex} machine={critical} onDrag={() => undefined} onHover={() => undefined} onToggleExpanded={() => undefined} />);
+    expect(container.querySelector('[data-side="memory"]')?.className).toContain("orb-glow--pulse");
+    expect(container.querySelector('[data-side="disk"]')?.className).not.toContain("orb-glow--pulse");
+    expect(container.querySelector('[data-side="disk"]')?.className).toContain("orb-glow--red");
+
+    rerender(<QuotaOrb snapshot={codex} machine={null} onDrag={() => undefined} onHover={() => undefined} onToggleExpanded={() => undefined} />);
+    expect(container.querySelector(".orb-glow, .orb-dot")).toBeNull();
   });
 
   it("omits the countdown when only a weekly window is available", () => {
@@ -140,16 +158,7 @@ describe("floating widget interactions", () => {
     const { container } = render(<QuotaOrb snapshot={weeklyOnly} onDrag={() => undefined} onHover={() => undefined} onToggleExpanded={() => undefined} />);
 
     expect(container.querySelector(".orb-dots")).toBeNull();
-    expect(container.querySelector(".orb-weekly-edge")).toBeTruthy();
-    expect(container.querySelector<HTMLElement>(".orb-weekly-edge i")?.style.getPropertyValue("--weekly-hidden")).toBe("28%");
     expect(container.querySelector(".orb-weekly-readout")?.textContent).toBe("周 72%");
-  });
-
-  it("omits the weekly rail when no weekly window exists", () => {
-    const shortOnly: ProviderSnapshot = { ...codex, weeklyWindow: null };
-    const { container } = render(<QuotaOrb snapshot={shortOnly} onDrag={() => undefined} onHover={() => undefined} onToggleExpanded={() => undefined} />);
-
-    expect(container.querySelector(".orb-weekly-edge")).toBeNull();
   });
 
   it("shows a per-model bucket under the provider it belongs to", () => {
@@ -371,6 +380,11 @@ describe("floating widget interactions", () => {
       expect(grid).not.toMatch(/grid-auto-rows:\s*minmax\(\s*0/);
     });
 
+    it("keeps the glow inside the outer quarter of the orb", () => {
+      const glow = stylesheet.slice(stylesheet.indexOf(".orb-glow {"), stylesheet.indexOf(".orb-glow--right"));
+      expect(glow).toMatch(/calc\(8px \+ 6px \* var\(--k\) \+ 6px\)\)/); // 20px at v = 100, 25% of 80px
+    });
+
     it("does not hide overflow on the card, so anything too tall stays visible", () => {
       expect(declarationsFor(".detail-provider")).not.toMatch(/overflow:\s*hidden/);
     });
@@ -382,7 +396,7 @@ describe("floating widget interactions", () => {
     });
 
     it("reveals the original 3px left-border rail from the bottom without scaling its corners", () => {
-      for (const selector of [".orb-weekly-edge i", ".detail-weekly-edge i"]) {
+      for (const selector of [".detail-weekly-edge i"]) {
         const edge = declarationsFor(selector);
         expect(edge).toMatch(/border-left:\s*3px\s+solid\s+var\(--provider-accent/);
         expect(edge).toMatch(/inset:\s*-1px/);
@@ -391,7 +405,7 @@ describe("floating widget interactions", () => {
         expect(edge).not.toMatch(/transform:\s*scale/);
         expect(edge).not.toMatch(/transition:[^;]*(height|width|all)/);
       }
-      for (const selector of [".orb-weekly-edge", ".detail-weekly-edge"]) {
+      for (const selector of [".detail-weekly-edge"]) {
         const edge = declarationsFor(selector);
         expect(edge).toMatch(/border-left:\s*3px\s+solid/);
         expect(edge).toMatch(/border-radius:\s*inherit/);
@@ -408,5 +422,45 @@ describe("floating widget interactions", () => {
 
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onToggleExpanded).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("this Mac status", () => {
+  afterEach(cleanup);
+  const machine = {
+    memoryUsedPercent: 62,
+    disk: { freeBytes: 68e9, totalBytes: 460e9 },
+    unity: [
+      { pid: 1, project: "不渡", kind: "build" as const, method: "BuildMac", elapsedSeconds: 720, memoryBytes: 3.1e9 },
+    ],
+  };
+
+  it("shows the badge beside the orb only when given one", () => {
+    const { container, rerender } = render(<QuotaOrb snapshot={codex} badge={{ label: "U1", alert: false, count: 1 }} onDrag={() => undefined} onHover={() => undefined} onToggleExpanded={() => undefined} />);
+    const badge = container.querySelector(".orb-badge");
+    expect(badge?.textContent).toBe("U1");
+    expect(badge?.className).not.toContain("orb-badge--alert");
+    // Outside the orb so its rounded clip cannot cut the badge.
+    expect(container.querySelector(".quota-orb .orb-badge")).toBeNull();
+    rerender(<QuotaOrb snapshot={codex} badge={null} onDrag={() => undefined} onHover={() => undefined} onToggleExpanded={() => undefined} />);
+    expect(container.querySelector(".orb-badge")).toBeNull();
+  });
+
+  it("renders the read-only machine card with no controls", () => {
+    const { container } = render(<QuotaDetails snapshots={[codex]} machine={machine} onDrag={() => undefined} onToggleExpanded={() => undefined} />);
+    const card = container.querySelector(".detail-machine");
+    expect(card?.textContent).toContain("62%");
+    expect(card?.textContent).toContain("剩 68 GB");
+    expect(card?.textContent).toContain("Unity × 1");
+    expect(card?.textContent).toContain("不渡 · 打包「BuildMac」");
+    expect(card?.textContent).toContain("12 分 · 3.1 GB");
+    expect(card?.querySelector("button")).toBeNull();
+  });
+
+  it("says when no Unity is running and omits the card when not requested", () => {
+    const { container, rerender } = render(<QuotaDetails snapshots={[codex]} machine={{ ...machine, unity: [] }} language="en" onDrag={() => undefined} onToggleExpanded={() => undefined} />);
+    expect(container.querySelector(".machine-unity-title")?.textContent).toBe("Unity: not running");
+    rerender(<QuotaDetails snapshots={[codex]} onDrag={() => undefined} onToggleExpanded={() => undefined} />);
+    expect(container.querySelector(".detail-machine")).toBeNull();
   });
 });

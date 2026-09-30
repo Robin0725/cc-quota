@@ -1,8 +1,11 @@
-import type { ProviderDescriptorDto, ProviderId, ProviderSnapshot, WidgetPreferences } from "../types";
+import type { ClaudeWindow, ClaudeWindowsReport, FocusTabResult, MachineStatus, ProviderDescriptorDto, ProviderId, ProviderSnapshot, WidgetPreferences } from "../types";
 
 const defaultPreferences: WidgetPreferences = { locked: false, alwaysOnTop: true, widgetVisible: false, pinnedProvider: null, autoRotateSeconds: 12, language: "zh-CN" };
+/** The orb's own square (orb + margin). Mutable: the orb has three sizes; see `setOrbBox`. */
 const compactWidgetSize = { width: 100, height: 100 };
 const expandedPanelSize = { width: 320, height: 320 };
+/** The provider panel's own height; the "this Mac" card adds to it (see `machineSectionHeight`). */
+export const BASE_PANEL_HEIGHT = expandedPanelSize.height;
 const expandedPanelGap = 10;
 const monitorInset = 8;
 
@@ -16,15 +19,38 @@ type LogicalRect = LogicalPoint & { width: number; height: number };
 
 let expandedWidgetPlacement: WidgetPlacement = { vertical: "below", horizontal: "right" };
 let expandRestore: ExpandRestore | null = null;
+let currentPanelHeight = BASE_PANEL_HEIGHT;
+let widgetIsExpanded = false;
+// The collapsed window is the orb's 100 × 100 box plus the Claude windows strip below it; the orb
+// keeps its top-left spot, so only the height changes.
+let compactSize = { width: compactWidgetSize.width, height: compactWidgetSize.height };
+let requestedCompactSize = { ...compactSize };
 
-export function calculateExpandedWidgetLayout(compact: LogicalRect, workArea?: LogicalRect): {
+/**
+ * Orb size changed (小/中/大). Only called while collapsed: the expanded layout reads this square
+ * when it opens, and the collapse math assumes it did not change in between.
+ */
+export function setOrbBox(size: number): void {
+  compactWidgetSize.width = size;
+  compactWidgetSize.height = size;
+}
+// Expand, collapse and resize all move the same window; running them one at a time keeps a resize
+// triggered by fresh machine data from interleaving with a click that collapses the panel.
+let windowQueue: Promise<unknown> = Promise.resolve();
+function enqueueWindowOp<T>(op: () => Promise<T>): Promise<T> {
+  const run = windowQueue.then(op, op);
+  windowQueue = run.catch(() => undefined);
+  return run;
+}
+
+export function calculateExpandedWidgetLayout(compact: LogicalRect, workArea?: LogicalRect, panelHeight = BASE_PANEL_HEIGHT): {
   position: LogicalPoint;
   size: { width: number; height: number };
   placement: WidgetPlacement;
 } {
   const size = {
     width: expandedPanelSize.width,
-    height: compactWidgetSize.height + expandedPanelGap + expandedPanelSize.height,
+    height: compactWidgetSize.height + expandedPanelGap + panelHeight,
   };
   // The panel opens down and to the right of the orb by default, mirroring left only when the
   // orb sits too close to the right edge for the panel to fit.
@@ -49,7 +75,7 @@ export function calculateExpandedWidgetLayout(compact: LogicalRect, workArea?: L
     const minY = workArea.y + monitorInset;
     const maxY = Math.max(minY, workArea.y + workArea.height - size.height - monitorInset);
     const fitsBelow = compact.y + size.height <= workArea.y + workArea.height - monitorInset;
-    const aboveY = compact.y - expandedPanelSize.height - expandedPanelGap;
+    const aboveY = compact.y - panelHeight - expandedPanelGap;
     const fitsAbove = aboveY >= minY;
     if (!fitsBelow && fitsAbove) {
       y = aboveY;
@@ -62,10 +88,10 @@ export function calculateExpandedWidgetLayout(compact: LogicalRect, workArea?: L
   return { position: { x, y }, size, placement };
 }
 
-export function calculateCompactWidgetAnchor(expanded: LogicalPoint, placement: WidgetPlacement): LogicalPoint {
+export function calculateCompactWidgetAnchor(expanded: LogicalPoint, placement: WidgetPlacement, panelHeight = BASE_PANEL_HEIGHT): LogicalPoint {
   return {
     x: expanded.x + (placement.horizontal === "left" ? expandedPanelSize.width - compactWidgetSize.width : 0),
-    y: expanded.y + (placement.vertical === "above" ? expandedPanelSize.height + expandedPanelGap : 0),
+    y: expanded.y + (placement.vertical === "above" ? panelHeight + expandedPanelGap : 0),
   };
 }
 
@@ -84,11 +110,12 @@ export function resolveCompactAnchor(
   expandedPosition: LogicalPoint,
   placement: WidgetPlacement,
   restore: ExpandRestore | null,
+  panelHeight = BASE_PANEL_HEIGHT,
 ): LogicalPoint {
   const unmoved = restore !== null
     && Math.round(restore.expandedOrigin.x) === Math.round(expandedPosition.x)
     && Math.round(restore.expandedOrigin.y) === Math.round(expandedPosition.y);
-  return unmoved ? restore.compactAnchor : calculateCompactWidgetAnchor(expandedPosition, placement);
+  return unmoved ? restore.compactAnchor : calculateCompactWidgetAnchor(expandedPosition, placement, panelHeight);
 }
 
 /**
@@ -139,6 +166,30 @@ export const mockProviderDescriptors = (): ProviderDescriptorDto[] => mockDescri
 export const mockProviderSnapshots = (): ProviderSnapshot[] => mockSnapshotSeeds.map(mockSnapshot);
 
 export const isTauri = () => "__TAURI_INTERNALS__" in window;
+
+const MINUTE = 60;
+/** Designer mock: one build and one background script, memory and disk comfortable. */
+export const mockMachineStatus = (): MachineStatus => ({
+  memoryUsedPercent: 62,
+  disk: { freeBytes: 68e9, totalBytes: 460e9 },
+  unity: [
+    { pid: 41231, project: "不渡", kind: "build", method: "BuildOpeningSlimMac", elapsedSeconds: 12 * MINUTE, memoryBytes: 3.1e9 },
+    { pid: 41876, project: "不渡-忘川", kind: "script", method: "RunChecks", elapsedSeconds: 3 * MINUTE, memoryBytes: 1.4e9 },
+  ],
+});
+
+/** Designer mock for the warning state: memory tight and disk nearly full. */
+export const mockMachineStatusAlert = (): MachineStatus => ({
+  ...mockMachineStatus(),
+  memoryUsedPercent: 91,
+  disk: { freeBytes: 22e9, totalBytes: 460e9 },
+});
+
+export async function fetchMachineStatus(): Promise<MachineStatus> {
+  if (!isTauri()) return mockMachineStatus();
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<MachineStatus>("get_machine_status");
+}
 
 export async function fetchSnapshots(force = false): Promise<ProviderSnapshot[]> {
   if (!isTauri()) return mockProviderSnapshots();
@@ -192,8 +243,15 @@ export async function startDragging(): Promise<void> {
   await getCurrentWindow().startDragging();
 }
 
-export async function setWidgetExpanded(expanded: boolean): Promise<WidgetPlacement> {
-  if (!isTauri()) return { vertical: "below", horizontal: "right" };
+type WindowGeometry = {
+  appWindow: import("@tauri-apps/api/window").Window;
+  position: LogicalPoint;
+  workArea?: LogicalRect;
+  LogicalPosition: typeof import("@tauri-apps/api/window").LogicalPosition;
+  LogicalSize: typeof import("@tauri-apps/api/window").LogicalSize;
+};
+
+async function readWindowGeometry(): Promise<WindowGeometry> {
   const { currentMonitor, getCurrentWindow, LogicalPosition, LogicalSize } = await import("@tauri-apps/api/window");
   const appWindow = getCurrentWindow();
   const [physicalPosition, monitor] = await Promise.all([
@@ -202,47 +260,254 @@ export async function setWidgetExpanded(expanded: boolean): Promise<WidgetPlacem
   ]);
   const scaleFactor = monitor?.scaleFactor ?? await appWindow.scaleFactor();
   const position = physicalPosition.toLogical(scaleFactor);
-
-  if (expanded) {
-    const workArea = monitor ? (() => {
-      const workPosition = monitor.workArea.position.toLogical(scaleFactor);
-      const workSize = monitor.workArea.size.toLogical(scaleFactor);
-      return { x: workPosition.x, y: workPosition.y, width: workSize.width, height: workSize.height };
-    })() : undefined;
-    const layout = calculateExpandedWidgetLayout(
-      { x: position.x, y: position.y, ...compactWidgetSize },
-      workArea,
-    );
-    expandedWidgetPlacement = layout.placement;
-    expandRestore = {
-      expandedOrigin: { x: Math.round(layout.position.x), y: Math.round(layout.position.y) },
-      compactAnchor: { x: position.x, y: position.y },
-    };
-    await appWindow.setPosition(new LogicalPosition(expandRestore.expandedOrigin.x, expandRestore.expandedOrigin.y));
-    await appWindow.setSize(new LogicalSize(layout.size.width, layout.size.height));
-    return layout.placement;
-  }
-
-  let anchor = resolveCompactAnchor(position, expandedWidgetPlacement, expandRestore);
-  expandRestore = null;
-  if (monitor) {
+  const workArea = monitor ? (() => {
     const workPosition = monitor.workArea.position.toLogical(scaleFactor);
     const workSize = monitor.workArea.size.toLogical(scaleFactor);
-    anchor = {
-      x: Math.min(
-        workPosition.x + workSize.width - compactWidgetSize.width - monitorInset,
-        Math.max(workPosition.x + monitorInset, anchor.x),
-      ),
-      y: Math.min(
-        workPosition.y + workSize.height - compactWidgetSize.height - monitorInset,
-        Math.max(workPosition.y + monitorInset, anchor.y),
-      ),
-    };
+    return { x: workPosition.x, y: workPosition.y, width: workSize.width, height: workSize.height };
+  })() : undefined;
+  return { appWindow, position: { x: position.x, y: position.y }, workArea, LogicalPosition, LogicalSize };
+}
+
+async function applyExpandedLayout(geometry: WindowGeometry, compactAnchor: LogicalPoint, panelHeight: number): Promise<WidgetPlacement> {
+  const layout = calculateExpandedWidgetLayout(
+    { ...compactAnchor, ...compactWidgetSize },
+    geometry.workArea,
+    panelHeight,
+  );
+  expandedWidgetPlacement = layout.placement;
+  currentPanelHeight = panelHeight;
+  expandRestore = {
+    expandedOrigin: { x: Math.round(layout.position.x), y: Math.round(layout.position.y) },
+    compactAnchor,
+  };
+  await geometry.appWindow.setPosition(new geometry.LogicalPosition(expandRestore.expandedOrigin.x, expandRestore.expandedOrigin.y));
+  await geometry.appWindow.setSize(new geometry.LogicalSize(layout.size.width, layout.size.height));
+  return layout.placement;
+}
+
+export function setWidgetExpanded(expanded: boolean, panelHeight = BASE_PANEL_HEIGHT): Promise<WidgetPlacement> {
+  return enqueueWindowOp(async () => {
+    if (!isTauri()) return { vertical: "below", horizontal: "right" } as WidgetPlacement;
+    const geometry = await readWindowGeometry();
+
+    if (expanded) {
+      widgetIsExpanded = true;
+      return applyExpandedLayout(geometry, geometry.position, panelHeight);
+    }
+
+    widgetIsExpanded = false;
+    let anchor = resolveCompactAnchor(geometry.position, expandedWidgetPlacement, expandRestore, currentPanelHeight);
+    expandRestore = null;
+    const workArea = geometry.workArea;
+    if (workArea) {
+      anchor = {
+        x: Math.min(
+          workArea.x + workArea.width - compactWidgetSize.width - monitorInset,
+          Math.max(workArea.x + monitorInset, anchor.x),
+        ),
+        y: Math.min(
+          workArea.y + workArea.height - compactWidgetSize.height - monitorInset,
+          Math.max(workArea.y + monitorInset, anchor.y),
+        ),
+      };
+    }
+    compactSize = { ...requestedCompactSize };
+    await geometry.appWindow.setSize(new geometry.LogicalSize(compactSize.width, compactSize.height));
+    await geometry.appWindow.setPosition(new geometry.LogicalPosition(Math.round(anchor.x), Math.round(anchor.y)));
+    expandedWidgetPlacement = { vertical: "below", horizontal: "right" };
+    currentPanelHeight = BASE_PANEL_HEIGHT;
+    return expandedWidgetPlacement;
+  });
+}
+
+/**
+ * Grow or shrink the open panel when the "this Mac" card changes height. The orb stays where the
+ * user put it: the compact anchor is recovered first, then the panel is laid out again around it,
+ * so an upward-opening panel moves its top edge rather than pushing the orb down, and a panel that
+ * no longer fits below flips above instead of running off screen. Returns `null` when collapsed.
+ */
+export function resizeExpandedWidget(panelHeight: number): Promise<WidgetPlacement | null> {
+  return enqueueWindowOp(async () => {
+    if (!isTauri()) return { vertical: "below", horizontal: "right" } as WidgetPlacement;
+    if (!widgetIsExpanded) return null;
+    if (panelHeight === currentPanelHeight) return expandedWidgetPlacement;
+    const geometry = await readWindowGeometry();
+    const anchor = resolveCompactAnchor(geometry.position, expandedWidgetPlacement, expandRestore, currentPanelHeight);
+    return applyExpandedLayout(geometry, anchor, panelHeight);
+  });
+}
+
+/**
+ * Size the collapsed window for the orb and the Claude windows strip. The top-left corner (and so
+ * the orb) stays put. Calls are coalesced: a live strip resize fires this on every pointer move,
+ * and only the latest request is applied when the queue gets to it. While expanded the size is
+ * just remembered and applied on collapse.
+ */
+export function resizeCompactWidget(width: number, height: number): Promise<void> {
+  requestedCompactSize = { width: Math.max(1, Math.round(width)), height: Math.max(1, Math.round(height)) };
+  return enqueueWindowOp(async () => {
+    const next = requestedCompactSize;
+    if (!isTauri() || widgetIsExpanded) return;
+    if (next.width === compactSize.width && next.height === compactSize.height) return;
+    compactSize = { ...next };
+    const { getCurrentWindow, LogicalSize } = await import("@tauri-apps/api/window");
+    await getCurrentWindow().setSize(new LogicalSize(next.width, next.height));
+  });
+}
+
+const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+type MockSeed = Pick<ClaudeWindow, "tty" | "name" | "state"> & Partial<Omit<ClaudeWindow, "since">> & { ago: number | null };
+const mockWindowSeeds: MockSeed[] = [
+  { tty: "ttys007", name: "总装", state: "needsYou", ago: 3 * 60, background: 2, lastPrompt: "把新做的窗口面板装上，截图给我看" },
+  { tty: "ttys003", name: "战斗", state: "needsYou", ago: 11 * 60, lastPrompt: "左上角改成当前页签，照 P5 的样子" },
+  { tty: "ttys008", name: "宫殿", state: "approval", ago: 40, background: 1, lastPrompt: "灰盒 V5 第三段跑一遍走查" },
+  { tty: "ttys000", name: "夜巡", state: "external", external: "出图", ago: 14 * 60, background: 4, lastPrompt: "第三段地面贴图重画，照 N2 的水彩" },
+  { tty: "ttys004", name: "忘川", state: "external", external: "Unity", ago: 6 * 60, background: 2, lastPrompt: "冥河床开场再跑一次主走查" },
+  { tty: "ttys005", name: "特效", state: "working", ago: 75 * 60, background: 1, lastPrompt: "1、要更像闭眼。2、要画面同步。3、调用codex CLI，给太阳的四周增加li" },
+  { tty: "ttys006", name: "Boss美术", state: "working", ago: 30, lastPrompt: null },
+  { tty: "ttys001", name: "角色设定", state: "idle", ago: null },
+  { tty: "ttys002", name: "灵龟庄园", state: "idle", ago: 20 * 60, background: 1 },
+];
+
+/** Designer mock: nine windows across every state (the real machine runs about this many). */
+export const mockClaudeWindows = (now = nowSeconds()): ClaudeWindow[] => mockWindowSeeds.map((seed, index) => ({
+  tty: seed.tty,
+  pid: 1000 + index,
+  name: seed.name,
+  state: seed.state,
+  since: seed.ago === null ? null : now - seed.ago,
+  background: seed.background ?? 0,
+  external: seed.external ?? null,
+  lastPrompt: seed.lastPrompt ?? null,
+}));
+
+export const mockClaudeWindowsReport = (now = nowSeconds()): ClaudeWindowsReport => ({
+  windows: mockClaudeWindows(now),
+  machine: { unity: 1, codex: 2 },
+});
+
+export async function fetchClaudeWindows(): Promise<ClaudeWindowsReport> {
+  if (!isTauri()) return mockClaudeWindowsReport();
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<ClaudeWindowsReport>("get_claude_windows");
+}
+
+export async function focusTerminalTab(tty: string): Promise<FocusTabResult> {
+  if (!isTauri()) return "ok";
+  const { invoke } = await import("@tauri-apps/api/core");
+  try {
+    return await invoke<FocusTabResult>("focus_terminal_tab", { tty });
+  } catch {
+    return "failed";
   }
-  await appWindow.setSize(new LogicalSize(compactWidgetSize.width, compactWidgetSize.height));
-  await appWindow.setPosition(new LogicalPosition(Math.round(anchor.x), Math.round(anchor.y)));
-  expandedWidgetPlacement = { vertical: "below", horizontal: "right" };
-  return expandedWidgetPlacement;
+}
+
+/** Right-click menu on the orb: three sizes (checked = current) and, when the strip was
+ *  resized by hand, a reset. Native menu, so it is not clipped by the small window. */
+export async function showOrbMenu(options: {
+  current: "small" | "medium" | "large";
+  labels: { small: string; medium: string; large: string; resetStrip: string };
+  stripResized: boolean;
+  onSize: (size: "small" | "medium" | "large") => void;
+  onResetStrip: () => void;
+}): Promise<void> {
+  if (!isTauri()) return;
+  const { Menu, CheckMenuItem, MenuItem, PredefinedMenuItem } = await import("@tauri-apps/api/menu");
+  const sizes = (["small", "medium", "large"] as const);
+  const items = await Promise.all(sizes.map((size) => CheckMenuItem.new({
+    id: `orb-size-${size}`,
+    text: options.labels[size],
+    checked: size === options.current,
+    action: () => options.onSize(size),
+  })));
+  const extra = options.stripResized
+    ? [await PredefinedMenuItem.new({ item: "Separator" }), await MenuItem.new({ id: "strip-reset", text: options.labels.resetStrip, action: options.onResetStrip })]
+    : [];
+  const menu = await Menu.new({ items: [...items, ...extra] });
+  await menu.popup();
+}
+
+/** Right sidebar: pinned (always shown, above every window) and width in points. */
+export type EdgeSettings = { pinned: boolean; width: number };
+export const EDGE_MIN_WIDTH = 220;
+export const EDGE_MAX_WIDTH = 520;
+export const EDGE_DEFAULT_WIDTH = 320;
+export const clampEdgeWidth = (width: number) =>
+  Number.isFinite(width) ? Math.min(EDGE_MAX_WIDTH, Math.max(EDGE_MIN_WIDTH, Math.round(width))) : EDGE_DEFAULT_WIDTH;
+
+export async function getEdgeSettings(): Promise<EdgeSettings> {
+  if (!isTauri()) return { pinned: false, width: EDGE_DEFAULT_WIDTH };
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<EdgeSettings>("get_edge_settings");
+}
+
+export async function setEdgePinned(pinned: boolean): Promise<EdgeSettings> {
+  if (!isTauri()) return { pinned, width: EDGE_DEFAULT_WIDTH };
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<EdgeSettings>("set_edge_pinned", { pinned });
+}
+
+/** Live while dragging; `persist` on release. */
+export async function setEdgeWidth(width: number, persist: boolean): Promise<void> {
+  if (!isTauri()) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("set_edge_width", { width, persist });
+}
+
+/** 外出模式 = the away-inbox marker file exists. */
+export async function getAwayMode(): Promise<boolean> {
+  if (!isTauri()) return false;
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<boolean>("get_away_mode");
+}
+
+export async function setAwayMode(away: boolean): Promise<boolean> {
+  if (!isTauri()) return away;
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<boolean>("set_away_mode", { away });
+}
+
+export async function edgePanelClose(): Promise<void> {
+  if (!isTauri()) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("edge_panel_close");
+}
+
+/** `edge-show` / `edge-hide` from the Rust cursor loop, for the slide animation. */
+export async function listenEdgePanel(handler: (open: boolean) => void): Promise<() => void> {
+  if (!isTauri()) return () => undefined;
+  const { listen } = await import("@tauri-apps/api/event");
+  const offShow = await listen("edge-show", () => handler(true));
+  const offHide = await listen("edge-hide", () => handler(false));
+  // A pinned sidebar is shown at launch, possibly before this listener existed: without this the
+  // window would sit there transparent (content slid out) and swallow clicks.
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  if (await getCurrentWindow().isVisible().catch(() => false)) handler(true);
+  return () => { offShow(); offHide(); };
+}
+
+/** `edge-pin` from the tray menu's pin item, so the sidebar's pin button follows it. */
+export async function listenEdgePin(handler: (pinned: boolean) => void): Promise<() => void> {
+  if (!isTauri()) return () => undefined;
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<boolean>("edge-pin", (event) => handler(event.payload));
+}
+
+/** A drawn shape in window coordinates; the Rust click-through loop hit-tests against these. */
+export type HitRegion = { x: number; y: number; width: number; height: number; radius: number };
+
+export async function setHitRegions(regions: HitRegion[]): Promise<void> {
+  if (!isTauri()) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("set_hit_regions", { regions });
+}
+
+/** `true` when the cursor enters a drawn shape, `false` when it leaves for a transparent part. */
+export async function listenPointerRegion(handler: (inside: boolean) => void): Promise<() => void> {
+  if (!isTauri()) return () => undefined;
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<boolean>("pointer-region", (event) => handler(event.payload));
 }
 
 /**

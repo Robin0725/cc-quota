@@ -10,6 +10,9 @@
 pub struct TrayCopy {
     pub show_widget: &'static str,
     pub always_on_top: &'static str,
+    /// Same switch as the sidebar's pin button, for when the screen edge can't be reached
+    /// (e.g. remote control).
+    pub pin_edge: &'static str,
     pub disable_click_through: &'static str,
     pub refresh_now: &'static str,
     /// Names the language being switched *to*, so the item reads as an action.
@@ -30,6 +33,7 @@ pub struct TrayCopy {
 const ZH_CN: TrayCopy = TrayCopy {
     show_widget: "显示悬浮窗",
     always_on_top: "悬浮窗始终置顶",
+    pin_edge: "右侧栏固定在桌面",
     disable_click_through: "取消鼠标穿透",
     refresh_now: "立即刷新",
     switch_language: "Switch to English",
@@ -46,6 +50,7 @@ const ZH_CN: TrayCopy = TrayCopy {
 const EN: TrayCopy = TrayCopy {
     show_widget: "Show floating widget",
     always_on_top: "Keep widget on top",
+    pin_edge: "Pin the right sidebar",
     disable_click_through: "Disable click-through",
     refresh_now: "Refresh now",
     switch_language: "切换为中文",

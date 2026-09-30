@@ -77,29 +77,37 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; back
 .orb-value { display: flex; align-items: flex-end; margin-top: 8px; font-size: 28px; font-weight: 560; letter-spacing: -0.065em; line-height: 1; font-variant-numeric: tabular-nums; }
 .orb-value small { margin: 0 0 3px 2px; font-size: 10px; font-weight: 760; letter-spacing: 0; }
 
-/* The orb borrows the detail card's original accent-rail language: a 3px left border, not an
-   outline ring. The muted full-height border is the track; the coloured copy reveals bottom-up. */
-.orb-weekly-edge {
+/* Edge glow: left = memory, right = disk. Calm draws nothing. From v = 70 the side's inner edge
+   gets a soft tier-coloured glow (yellow 70 / orange 80 / red 90) whose strength and width grow
+   with `--k` (0 at v = 70, 1 at v = 100). Width tops out at 20px, a quarter of the orb, so the
+   number in the middle keeps the normal glass colour. A dot marks the tier's height. */
+.orb-glow {
+  --c: #e2a400;
   position: absolute;
   inset: 0;
-  border: 1px solid transparent;
-  border-left: 3px solid rgba(23, 33, 44, 0.1);
-  border-left-color: color-mix(in srgb, var(--provider-accent, #7d8894) 18%, transparent);
   border-radius: inherit;
   pointer-events: none;
+  background: linear-gradient(var(--dir, 90deg),
+    color-mix(in srgb, var(--c) calc((16 + 36 * var(--k)) * 1%), transparent) 0,
+    color-mix(in srgb, var(--c) calc((8 + 24 * var(--k)) * 1%), transparent) calc((8px + 6px * var(--k)) * 0.35),
+    transparent calc(8px + 6px * var(--k) + 6px));
 }
-.orb-weekly-edge i {
+.orb-glow--right { --dir: 270deg; }
+.orb-glow.orb-glow--orange, .orb-dot.orb-dot--orange { --c: #f07a10; }
+.orb-glow.orb-glow--red, .orb-dot.orb-dot--red { --c: #d92d1c; }
+.orb-dot {
+  --c: #e2a400;
   position: absolute;
-  inset: -1px;
-  /* Absolute children use the track's padding box; compensate for its 3px left border so the
-     coloured rail and muted rail occupy the exact same border pixels. */
-  left: -3px;
-  border: 1px solid transparent;
-  border-left: 3px solid var(--provider-accent, #7d8894);
-  border-radius: inherit;
-  clip-path: inset(var(--weekly-hidden) 0 0 0 round 3px);
-  transition: clip-path 220ms cubic-bezier(0.23, 1, 0.32, 1);
+  width: 4px;
+  height: 4px;
+  margin: -2px 0 0 -2px;
+  border-radius: 50%;
+  background: var(--c);
+  box-shadow: 0 0 0 1.2px rgba(255, 255, 255, 0.85), 0 0 6px var(--c);
+  pointer-events: none;
 }
+.orb-glow--pulse, .orb-dot--pulse { animation: orb-glow-pulse 1.8s ease-in-out infinite; }
+@keyframes orb-glow-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
 
 /* Hours left in the 5-hour window, mirroring the tray capsule's dot row. */
 .orb-dots { position: absolute; bottom: 11px; left: 50%; display: flex; gap: 4px; transform: translateX(-50%); }
@@ -119,9 +127,11 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; back
   transform: translate(-50%, 2px);
   transition: opacity 160ms ease, transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
 }
+/* `cc-pointer-outside` is set when the click-through loop hands the mouse to the window below:
+   WebKit then gets no more mouse events, so a CSS :hover could otherwise stay stuck on. */
 @media (hover: hover) and (pointer: fine) {
-  .quota-orb:hover .orb-dots--with-weekly { opacity: 0; }
-  .quota-orb:hover .orb-weekly-readout { opacity: 1; transform: translate(-50%, 0); }
+  body:not(.cc-pointer-outside) .quota-orb:hover .orb-dots--with-weekly { opacity: 0; }
+  body:not(.cc-pointer-outside) .quota-orb:hover .orb-weekly-readout { opacity: 1; transform: translate(-50%, 0); }
 }
 
 .orb-empty { display: grid; justify-items: center; gap: 6px; }
@@ -131,16 +141,18 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; back
 .quota-orb:focus-visible { outline: 2px solid rgba(47, 111, 237, 0.76); outline-offset: 2px; }
 .quota-orb:active, .quota-details:active { cursor: grabbing; }
 
-.expanded-widget { position: relative; width: 320px; height: 430px; }
+/* `--panel-height` is set inline from the same number that sized the window (320 plus the
+   "this Mac" card), so the layout and the native window can never disagree. */
+.expanded-widget { --panel-height: 320px; --orb-box: 100px; position: relative; width: 320px; height: calc(var(--panel-height) + var(--orb-box) + 10px); }
 .expanded-widget-trigger, .expanded-widget-panel { position: absolute; }
-.expanded-widget-trigger { width: 100px; height: 100px; }
-.expanded-widget-panel { left: 0; width: 320px; height: 320px; }
+.expanded-widget-trigger { width: var(--orb-box); height: var(--orb-box); }
+.expanded-widget-panel { left: 0; width: 320px; height: var(--panel-height); }
 .expanded-widget--opens-left .expanded-widget-trigger { right: 0; }
 .expanded-widget--opens-right .expanded-widget-trigger { left: 0; }
 .expanded-widget--below .expanded-widget-trigger { top: 0; }
-.expanded-widget--below .expanded-widget-panel { top: 110px; }
+.expanded-widget--below .expanded-widget-panel { top: calc(var(--orb-box) + 10px); }
 .expanded-widget--above .expanded-widget-panel { top: 0; }
-.expanded-widget--above .expanded-widget-trigger { top: 330px; }
+.expanded-widget--above .expanded-widget-trigger { top: calc(var(--panel-height) + 10px); }
 
 .quota-details {
   position: relative;
@@ -293,6 +305,157 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; back
 .detail-scoped-value--caution { color: #a3660d; }
 .detail-scoped-value--critical { color: #b83725; }
 
+/* "This Mac": a neutral sibling of the provider cards (same radius, border and wash, grey accent
+   instead of a provider hue). Every line has a fixed height so `machineSectionHeight` in
+   src/lib/machine.ts can size the window before render — change one, change the other.
+   No `overflow: hidden` on the card (see 错题集 #001); only single text lines ellipsise. */
+.detail-machine {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  margin-top: 8px;
+  padding: 8px 13px 8px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.68);
+  border-radius: 20px;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.9), rgba(246, 248, 251, 0.86));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.56);
+}
+.machine-heading { height: 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.machine-heading div { display: flex; align-items: center; gap: 6px; }
+.machine-heading i { width: 7px; height: 7px; border-radius: 50%; background: #7d8894; box-shadow: 0 0 0 3px rgba(125, 136, 148, 0.12); }
+.detail-machine--alert .machine-heading i { background: #b83725; box-shadow: 0 0 0 3px rgba(184, 55, 37, 0.12); }
+.machine-heading strong { font-size: 10px; font-weight: 780; letter-spacing: 0.08em; line-height: 12px; }
+.machine-warning { overflow: hidden; color: #b83725; font-size: 8px; font-weight: 720; letter-spacing: 0.04em; line-height: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.machine-meters { height: 20px; margin-top: 6px; display: grid; grid-template-columns: 1fr 1fr; column-gap: 14px; }
+.machine-meter-label { height: 11px; display: flex; align-items: baseline; justify-content: space-between; gap: 6px; color: rgba(23, 33, 44, 0.52); font-size: 8px; font-weight: 620; line-height: 11px; }
+.machine-meter-label b { overflow: hidden; color: rgba(23, 33, 44, 0.78); font-size: 9px; font-weight: 700; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.machine-bar { height: 4px; margin-top: 5px; overflow: hidden; border-radius: 999px; background: rgba(39, 57, 76, 0.11); }
+.machine-bar i { display: block; height: 100%; border-radius: inherit; background: rgba(38, 51, 65, 0.5); transition: width 220ms cubic-bezier(0.23, 1, 0.32, 1); }
+.machine-meter--alert .machine-meter-label b { color: #b83725; }
+.machine-meter--alert .machine-bar i { background: #b83725; }
+.machine-unity-title { height: 12px; margin-top: 7px; color: rgba(23, 33, 44, 0.48); font-size: 8px; font-weight: 720; letter-spacing: 0.06em; line-height: 12px; }
+.machine-unity-rows { margin: 2px 0 0; padding: 0; list-style: none; }
+.machine-unity-rows li { height: 14px; display: flex; align-items: baseline; justify-content: space-between; gap: 10px; line-height: 14px; }
+.machine-unity-rows li span { min-width: 0; overflow: hidden; color: rgba(23, 33, 44, 0.78); font-size: 9px; font-weight: 620; text-overflow: ellipsis; white-space: nowrap; }
+.machine-unity-rows li b { flex: 0 0 auto; color: rgba(23, 33, 44, 0.52); font-size: 8.5px; font-weight: 620; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.machine-unity-rows li.machine-unity-more span { color: rgba(23, 33, 44, 0.48); font-size: 8px; }
+
+/* Corner badge across the orb's top-right corner: deep slate chip, white type, a white keyline so
+   it separates from any provider tint. Red only when memory or disk is short. */
+.orb-badge {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  z-index: 2;
+  min-width: 18px;
+  height: 15px;
+  padding: 0 4px;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid #fff;
+  border-radius: 999px;
+  color: #fff;
+  background: #263341;
+  box-shadow: 0 2px 6px rgba(23, 33, 44, 0.22);
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+.orb-badge--alert { background: #c23a26; }
+
+/* Claude windows strip under the collapsed orb. Every line has a fixed height so `stripLayout` in
+   src/lib/windows.ts can size the window before render — change one, change the other:
+   1px border, padding 5/6/4, dots 10px with 5px gaps, list rows 15px, machine line 3 + 12,
+   footer 4 + 12. Width and height come inline (automatic or dragged by the corner handle). */
+.compact-widget { position: relative; display: flow-root; }
+/* The orb at 小/中/大: a 100px box drawn at scale, so its internals keep their exact geometry. */
+.orb-box { position: relative; }
+.orb-scale { position: relative; display: flow-root; width: 100px; height: 100px; transform-origin: 0 0; }
+.cw-strip {
+  --cw-needs-you: #d92d1c;
+  --cw-approval: #f07a10;
+  --cw-external: #8b5cf6;
+  --cw-working: #2f6fed;
+  --cw-idle: #a7b0ba;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  margin: -6px 0 0 2px;
+  padding: 5px 6px 4px;
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  border-radius: 12px;
+  color: #17212c;
+  background: rgba(248, 250, 252, 0.88);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), 0 3px 10px rgba(38, 58, 82, 0.1);
+  -webkit-backdrop-filter: blur(16px) saturate(1.12);
+  backdrop-filter: blur(16px) saturate(1.12);
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+.cw-scroll { flex: 1 1 auto; min-height: 0; overflow: hidden; }
+.cw-strip--scrolls .cw-scroll { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.cw-strip button { margin: 0; padding: 0; border: 0; font: inherit; color: inherit; background: transparent; cursor: pointer; }
+.cw-strip button:focus-visible { outline: 1.5px solid rgba(47, 111, 237, 0.76); outline-offset: 1px; }
+.cw-dot-mark { --c: var(--cw-idle); background: var(--c); border-radius: 50%; }
+.cw-dot-mark--needsYou { --c: var(--cw-needs-you); }
+.cw-dot-mark--approval { --c: var(--cw-approval); }
+.cw-dot-mark--external { --c: var(--cw-external); }
+.cw-dot-mark--working { --c: var(--cw-working); animation: cw-breathe 2.4s ease-in-out infinite; }
+@keyframes cw-breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.42; } }
+.cw-dots { display: flex; flex-wrap: wrap; gap: 5px; }
+.cw-strip .cw-dot { position: relative; width: 10px; height: 10px; flex: 0 0 auto; display: grid; place-items: center; background: var(--c); border-radius: 50%; }
+/* A slightly bigger invisible target than the dot, still inside the gaps. */
+.cw-dot::after { content: ""; position: absolute; inset: -2px; border-radius: 50%; }
+.cw-dot-mark--needsYou.cw-dot, .cw-dot-mark--approval.cw-dot, .cw-dot-mark--external.cw-dot { box-shadow: 0 0 4px color-mix(in srgb, var(--c) 55%, transparent); }
+.cw-strip .cw-dot.is-hovered { box-shadow: 0 0 0 1.5px #fff, 0 0 0 2.5px var(--c); }
+/* Background jobs on a dot: the count printed inside it in white. */
+.cw-dot-count { color: #fff; font-size: 7px; font-weight: 800; line-height: 10px; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; pointer-events: none; }
+.cw-machine { flex: 0 0 auto; height: 12px; margin-top: 3px; overflow: hidden; color: rgba(23, 33, 44, 0.55); font-size: 7.5px; font-weight: 660; line-height: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.cw-footer { flex: 0 0 auto; height: 12px; margin: 4px 5px 0 0; display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.cw-caption { min-width: 0; flex: 1 1 auto; overflow: hidden; color: rgba(23, 33, 44, 0.62); font-size: 8px; font-weight: 680; line-height: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.cw-caption--message { color: #b83725; }
+.cw-strip .cw-toggle { flex: 0 0 auto; width: 14px; height: 12px; display: grid; place-items: center; border-radius: 4px; color: rgba(23, 33, 44, 0.58); background: rgba(39, 57, 76, 0.08); }
+.cw-toggle svg { display: block; fill: currentColor; }
+/* Corner grip: three short diagonal strokes, the classic resize affordance. */
+.cw-resize {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  width: 10px;
+  height: 10px;
+  border-bottom-right-radius: 10px;
+  cursor: nwse-resize;
+  background: linear-gradient(135deg, transparent 45%, rgba(23, 33, 44, 0.3) 45%, rgba(23, 33, 44, 0.3) 52%, transparent 52%, transparent 66%, rgba(23, 33, 44, 0.3) 66%, rgba(23, 33, 44, 0.3) 73%, transparent 73%);
+  touch-action: none;
+}
+.cw-list { display: flex; flex-direction: column; }
+.cw-strip .cw-row { width: 100%; height: 15px; flex: 0 0 auto; display: flex; align-items: center; gap: 4px; padding: 0 2px; border-radius: 5px; text-align: left; }
+.cw-row .cw-dot-mark { width: 6px; height: 6px; flex: 0 0 auto; }
+.cw-row-name { min-width: 0; flex: 1 1 auto; overflow: hidden; color: rgba(23, 33, 44, 0.84); font-size: 8.5px; font-weight: 660; line-height: 15px; text-overflow: ellipsis; white-space: nowrap; }
+.cw-row-state { flex: 0 0 auto; color: var(--cw-idle); font-size: 8px; font-weight: 700; line-height: 15px; white-space: nowrap; }
+.cw-row-state b { margin-left: 2px; color: rgba(23, 33, 44, 0.5); font-weight: 620; font-variant-numeric: tabular-nums; }
+.cw-agent { flex: 0 0 auto; height: 10px; padding: 0 3px; border-radius: 3px; color: #0f6e5c; background: rgba(16, 163, 127, 0.13); font-size: 6.5px; font-weight: 760; line-height: 10px; white-space: nowrap; }
+.cw-strip .cw-dot.cw-dot--codex { box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.95), 0 0 0 2.5px rgba(16, 163, 127, 0.75); }
+.cw-bg-pill { flex: 0 0 auto; height: 10px; padding: 0 3px; border-radius: 5px; color: rgba(23, 33, 44, 0.62); background: rgba(39, 57, 76, 0.09); font-size: 6.5px; font-weight: 720; line-height: 10px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cw-row--needsYou .cw-row-state { color: var(--cw-needs-you); }
+.cw-row--approval .cw-row-state { color: #d0650a; }
+.cw-row--external .cw-row-state { color: #7c4dea; }
+.cw-row--working .cw-row-state { color: var(--cw-working); }
+.cw-row--idle .cw-row-name, .cw-row--idle-group .cw-row-name { color: rgba(23, 33, 44, 0.52); }
+.cw-chevron { flex: 0 0 auto; margin-right: 2px; fill: none; stroke: rgba(23, 33, 44, 0.55); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1); }
+.cw-chevron.is-open { transform: rotate(90deg); }
+@media (hover: hover) and (pointer: fine) {
+  body:not(.cc-pointer-outside) .cw-strip .cw-row:hover { background: rgba(39, 57, 76, 0.07); }
+  body:not(.cc-pointer-outside) .cw-strip .cw-toggle:hover { color: rgba(23, 33, 44, 0.85); background: rgba(39, 57, 76, 0.14); }
+}
+
 .detail-unavailable, .details-loading { margin: 20px 0 0; color: rgba(23, 33, 44, 0.58); font-size: 10px; line-height: 1.45; text-align: center; }
 .details-loading { align-self: center; }
 
@@ -318,7 +481,10 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; back
 }
 .screenshot-stage { width: 100vw; height: 100vh; }
 .design-orb-frame { width: 100px; height: 100px; }
-.design-panel-frame { width: 320px; height: 320px; }
+.design-panel-frame { width: 320px; height: var(--panel-height, 320px); }
+.design-orb-frame { position: relative; }
+.design-compact-frame { position: relative; }
+.design-pair { display: flex; align-items: flex-start; gap: 40px; }
 .design-preview-switch { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; padding: 5px; border: 1px solid rgba(74, 83, 98, 0.14); border-radius: 13px; background: rgba(255, 255, 255, 0.86); box-shadow: 0 8px 25px rgba(36, 44, 57, 0.08); }
 .design-preview-switch button { min-height: 34px; padding: 0 12px; border: 0; border-radius: 9px; color: #66707f; background: transparent; cursor: pointer; }
 .design-preview-switch button.is-active { color: white; background: #2c5f9e; }
@@ -327,7 +493,126 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; back
 .design-controls h1 { margin: 0 0 24px; font-size: 32px; font-weight: 630; letter-spacing: -0.04em; }
 .design-controls p:not(.design-kicker) { color: #697381; font-size: 13px; line-height: 1.7; }
 
+/* Right-edge "dispatch desk" (second native window, label "edge"). The window is the panel plus
+   an 8px gutter for the shadow; it slides in from the right edge it is flush with. */
+.edge-panel {
+  --ep-bg: rgba(246, 248, 251, 0.9);
+  --ep-border: rgba(255, 255, 255, 0.7);
+  --ep-text: #17212c;
+  --ep-muted: rgba(23, 33, 44, 0.55);
+  --ep-faint: rgba(23, 33, 44, 0.08);
+  --ep-row-hover: rgba(39, 57, 76, 0.07);
+  --ep-shadow: 0 14px 34px rgba(34, 49, 68, 0.2);
+}
+@media (prefers-color-scheme: dark) {
+  .edge-panel {
+    --ep-bg: rgba(30, 34, 41, 0.88);
+    --ep-border: rgba(255, 255, 255, 0.12);
+    --ep-text: #e9eef4;
+    --ep-muted: rgba(233, 238, 244, 0.58);
+    --ep-faint: rgba(255, 255, 255, 0.09);
+    --ep-row-hover: rgba(255, 255, 255, 0.07);
+    --ep-shadow: 0 14px 34px rgba(0, 0, 0, 0.45);
+    --ep-codex: #5fd4b4;
+  }
+}
+.edge-panel.edge-panel--dark {
+  --ep-bg: rgba(30, 34, 41, 0.88);
+  --ep-border: rgba(255, 255, 255, 0.12);
+  --ep-text: #e9eef4;
+  --ep-muted: rgba(233, 238, 244, 0.58);
+  --ep-faint: rgba(255, 255, 255, 0.09);
+  --ep-row-hover: rgba(255, 255, 255, 0.07);
+  --ep-shadow: 0 14px 34px rgba(0, 0, 0, 0.45);
+  --ep-codex: #5fd4b4;
+}
+.edge-window, .edge-window body, .edge-window #root { width: 100%; height: 100%; overflow: hidden; background: transparent; }
+/* Full-height right sidebar: the native window is exactly the panel (work-area height, 220–520 pt
+   wide, flush right), so no transparent margin swallows clicks. Rounded only on the inner side. */
+.edge-panel {
+  position: relative;
+  box-sizing: border-box;
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  padding: 10px 10px 10px 14px;
+  border: 1px solid var(--ep-border);
+  border-right: 0;
+  border-radius: 16px 0 0 16px;
+  color: var(--ep-text);
+  background: var(--ep-bg);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 40%, transparent);
+  -webkit-backdrop-filter: blur(24px) saturate(1.15);
+  backdrop-filter: blur(24px) saturate(1.15);
+  user-select: none;
+  -webkit-user-select: none;
+  opacity: 0;
+  transform: translateX(100%);
+  transition: transform 200ms cubic-bezier(0.23, 1, 0.32, 1), opacity 160ms ease;
+}
+.edge-panel.is-open { opacity: 1; transform: none; }
+.edge-panel.is-resizing, .edge-panel.is-resizing * { cursor: ew-resize !important; }
+/* Width handle: the panel's left 6 px; a hairline shows on hover and while dragging. */
+.ep-resize { position: absolute; z-index: 2; top: 16px; bottom: 16px; left: 0; width: 7px; cursor: ew-resize; touch-action: none; }
+.ep-resize::after { content: ""; position: absolute; top: 50%; left: 2px; width: 3px; height: 36px; margin-top: -18px; border-radius: 2px; background: var(--ep-muted); opacity: 0; transition: opacity 120ms ease; }
+.ep-resize:hover::after { opacity: 0.45; }
+.edge-panel.is-resizing .ep-resize::after { opacity: 0.8; background: #2f6fed; }
+/* 外出模式 switch: two-state segmented control at the very top. */
+.ep-away { flex: 0 0 auto; margin: 0 0 10px; padding: 0 0 9px; border-bottom: 1px solid var(--ep-faint); }
+.ep-away-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 2px; border-radius: 10px; background: var(--ep-faint); }
+.ep-away-option { height: 26px; margin: 0; padding: 0 8px; border: 0; border-radius: 8px; color: var(--ep-muted); background: transparent; font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; transition: background-color 120ms ease, color 120ms ease, transform 80ms ease; }
+.ep-away-option:hover:not(.is-on) { color: var(--ep-text); background: var(--ep-row-hover); }
+.ep-away-option:active { transform: scale(0.97); filter: brightness(0.92); }
+.ep-away-option:disabled { cursor: progress; }
+.ep-away-option.is-on { color: #fff; background: #2f6fed; box-shadow: 0 1px 3px rgba(20, 40, 80, 0.25); }
+.ep-away-option--out.is-on { background: #e0700c; }
+.ep-away-option:focus-visible { outline: 1.5px solid rgba(47, 111, 237, 0.76); outline-offset: 1px; }
+.ep-away-note { margin: 6px 2px 0; color: var(--ep-muted); font-size: 10px; font-weight: 640; line-height: 14px; }
+.ep-away.is-away .ep-away-note { color: #e0700c; }
+.ep-header { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 0 0 8px 2px; }
+.ep-header span { margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
+.ep-pin { flex: 0 0 auto; width: 24px; height: 24px; display: grid; place-items: center; margin: 0; padding: 0; border: 0; border-radius: 7px; color: var(--ep-muted); background: transparent; cursor: pointer; transition: background-color 120ms ease, color 120ms ease, transform 80ms ease; }
+.ep-pin:hover { color: var(--ep-text); background: var(--ep-row-hover); }
+.ep-pin:active { transform: scale(0.9); background: var(--ep-faint); }
+.ep-pin.is-on { color: #fff; background: #2f6fed; }
+.ep-pin.is-on:hover { background: #2a63d4; }
+.ep-pin.is-on:active { background: #2457bd; }
+.ep-pin:focus-visible { outline: 1.5px solid rgba(47, 111, 237, 0.76); outline-offset: 1px; }
+.ep-header strong { flex: 0 0 auto; font-size: 13px; font-weight: 700; letter-spacing: -0.01em; }
+.ep-header span { color: var(--ep-muted); font-size: 9px; font-weight: 620; white-space: nowrap; }
+.ep-message { margin: 0 2px 6px; color: #d0452f; font-size: 10px; font-weight: 680; }
+.ep-rows { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 1px; }
+.ep-row { width: 100%; display: flex; align-items: flex-start; gap: 8px; margin: 0; padding: 6px 6px; border: 0; border-radius: 10px; color: inherit; background: transparent; font: inherit; text-align: left; cursor: pointer; }
+.ep-row:hover { background: var(--ep-row-hover); }
+.ep-row:active { background: var(--ep-faint); transform: scale(0.99); }
+.ep-row:focus-visible { outline: 1.5px solid rgba(47, 111, 237, 0.76); outline-offset: -1px; }
+.ep-dot { --c: #a7b0ba; flex: 0 0 auto; width: 8px; height: 8px; margin-top: 4px; border-radius: 50%; background: var(--c); }
+.ep-dot--needsYou { --c: #d92d1c; box-shadow: 0 0 5px color-mix(in srgb, #d92d1c 55%, transparent); }
+.ep-dot--approval { --c: #f07a10; }
+.ep-dot--external { --c: #8b5cf6; }
+.ep-dot--working { --c: #2f6fed; animation: cw-breathe 2.4s ease-in-out infinite; }
+.ep-main { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 2px; }
+.ep-line { min-width: 0; display: flex; align-items: center; gap: 6px; }
+.ep-line strong { min-width: 0; overflow: hidden; font-size: 12px; font-weight: 680; line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
+.ep-state { flex: 0 0 auto; margin-left: auto; color: var(--ep-muted); font-size: 10px; font-weight: 700; line-height: 16px; white-space: nowrap; }
+.ep-state b { margin-left: 4px; color: var(--ep-muted); font-weight: 600; font-variant-numeric: tabular-nums; }
+.ep-row--needsYou .ep-state { color: #d92d1c; }
+.ep-row--approval .ep-state { color: #e0700c; }
+.ep-row--external .ep-state { color: #8b5cf6; }
+.ep-row--working .ep-state { color: #3b7bf0; }
+.ep-agent { flex: 0 0 auto; height: 15px; padding: 0 5px; border-radius: 4px; color: var(--ep-codex, #0f6e5c); background: rgba(16, 163, 127, 0.14); font-size: 9px; font-weight: 760; line-height: 15px; white-space: nowrap; }
+.ep-pill { flex: 0 0 auto; height: 15px; padding: 0 5px; border-radius: 8px; color: var(--ep-muted); background: var(--ep-faint); font-size: 9px; font-weight: 700; line-height: 15px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ep-prompt { overflow: hidden; color: var(--ep-muted); font-size: 10px; font-weight: 520; line-height: 14px; text-overflow: ellipsis; white-space: nowrap; }
+.ep-empty { margin: 18px 0; color: var(--ep-muted); font-size: 11px; text-align: center; }
+.ep-footer { flex: 0 0 auto; margin-top: 8px; padding: 7px 4px 0; border-top: 1px solid var(--ep-faint); color: var(--ep-muted); font-size: 10px; font-weight: 640; }
+.design-edge-frame { position: relative; width: 320px; height: 640px; }
+.design-edge-frame .edge-panel { width: 100%; height: 100%; }
+
 @media (prefers-reduced-motion: reduce) {
-  .quota-orb, .orb-weekly-edge i, .detail-weekly-edge i, .orb-weekly-readout { transition: none; }
+  .orb-glow--pulse, .orb-dot--pulse, .cw-dot-mark--working { animation: none; }
+  .edge-panel { transition: opacity 120ms linear; transform: none; }
+  .quota-orb, .detail-weekly-edge i, .orb-weekly-readout, .machine-bar i, .cw-chevron { transition: none; }
 }
 @media (max-width: 760px) { .design-workbench { grid-template-columns: 1fr; } .design-stage { min-height: 520px; } .design-controls { min-height: auto; border-left: 0; border-top: 1px solid #dfe3e8; } }
+.design-edge-frame--dark { padding: 14px 0; border-radius: 26px; background: linear-gradient(135deg, #2b3440, #1a1f26); }

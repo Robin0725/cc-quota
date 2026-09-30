@@ -1,0 +1,1 @@
+Based on crates.io tray-icon 0.24.2. macOS implementation patched with upstream https://github.com/tauri-apps/tray-icon/pull/365 (merged 2026-09-16). Remove this override once a compatible published release contains the fix. Original licenses retained.

@@ -82,3 +82,34 @@ describe("floating widget placement", () => {
     )).toEqual({ x: 50, y: 530 });
   });
 });
+
+describe("panel height follows the this-Mac card", () => {
+  it("grows the window and keeps an upward panel's orb anchored", () => {
+    const work = { x: 0, y: 24, width: 1200, height: 876 };
+    const below = calculateExpandedWidgetLayout({ x: 400, y: 60, width: 100, height: 100 }, work, 433);
+    expect(below.size).toEqual({ width: 320, height: 543 });
+    expect(below.position).toEqual({ x: 400, y: 60 });
+
+    const above = calculateExpandedWidgetLayout({ x: 400, y: 750, width: 100, height: 100 }, work, 433);
+    expect(above.placement.vertical).toBe("above");
+    expect(above.position.y).toBe(750 - 433 - 10);
+    expect(calculateCompactWidgetAnchor(above.position, above.placement, 433)).toEqual({ x: 400, y: 750 });
+  });
+
+  it("never lets the taller window run off the bottom of the screen", () => {
+    const work = { x: 0, y: 24, width: 1200, height: 876 };
+    const layout = calculateExpandedWidgetLayout({ x: 400, y: 380, width: 100, height: 100 }, work, 433);
+    expect(layout.position.y + layout.size.height).toBeLessThanOrEqual(work.y + work.height - 8);
+    expect(layout.position.y).toBeGreaterThanOrEqual(work.y + 8);
+  });
+});
+
+describe("edge sidebar width", () => {
+  it("clamps to 220–520 and survives garbage", async () => {
+    const { clampEdgeWidth } = await import("./bridge");
+    expect(clampEdgeWidth(100)).toBe(220);
+    expect(clampEdgeWidth(9000)).toBe(520);
+    expect(clampEdgeWidth(333.4)).toBe(333);
+    expect(clampEdgeWidth(Number.NaN)).toBe(320);
+  });
+});

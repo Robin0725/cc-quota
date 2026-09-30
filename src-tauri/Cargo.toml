@@ -21,6 +21,7 @@ chrono = { version = "0.4", features = ["serde"] }
 dirs = "6"
 fontdue = "0.9"
 core-foundation = "0.10"
+objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSRunningApplication", "NSWorkspace", "libc"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "system-proxy"] }
 serde = { version = "1", features = ["derive"] }
@@ -31,3 +32,7 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-window-state = "2"
 tokio = { version = "1", features = ["macros", "process", "sync", "time"] }
 notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
+
+# Upstream PR 365: macOS 27 consumes left clicks while NSMenu stays attached.
+[patch.crates-io]
+tray-icon = { path = "vendor/tray-icon" }

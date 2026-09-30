@@ -1,11 +1,21 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { QuotaDetails, QuotaOrb, type ProviderDescriptorMap } from "./components/QuotaCard";
-import { fetchProviderDescriptors, fetchSnapshots, getPreferences, getProviderFocusState, listenDesktopEvents, setWidgetExpanded, startDragging, type WidgetPlacement } from "./lib/bridge";
+import { BASE_PANEL_HEIGHT, fetchClaudeWindows, fetchMachineStatus, focusTerminalTab, listenPointerRegion, resizeCompactWidget, setHitRegions, setOrbBox, showOrbMenu, fetchProviderDescriptors, fetchSnapshots, getPreferences, getProviderFocusState, listenDesktopEvents, resizeExpandedWidget, setWidgetExpanded, startDragging, type WidgetPlacement } from "./lib/bridge";
+import { machineSectionHeight, mergeMachineStatus, orbBadge } from "./lib/machine";
 import { displayableSnapshots, needsFastRefresh } from "./lib/format";
 import { copy, normalizeLanguage } from "./lib/i18n";
 import { mergeSnapshots } from "./lib/snapshots";
 import { focusRefreshCooldownDelay, focusRefreshDelays, focusedKimiRecoveryDelay } from "./lib/active-provider";
-import type { ProviderDescriptorDto, ProviderId, ProviderSnapshot, WidgetPreferences } from "./types";
+import { ClaudeWindowsStrip } from "./components/ClaudeWindowsStrip";
+import { OrbBox } from "./components/OrbBox";
+import { collectHitRegions } from "./lib/hit-regions";
+import { compactWindowSize, focusMessage, orbBoxSize, readOrbSize, readStripSize, readWindowsMode, stripLayout, WINDOWS_POLL_MS, writeOrbSize, writeStripSize, writeWindowsMode, type OrbSize, type StripSize, type WindowsMode } from "./lib/windows";
+import type { ClaudeWindowsReport, MachineStatus, ProviderDescriptorDto, ProviderId, ProviderSnapshot, WidgetPreferences } from "./types";
+import type { CSSProperties } from "react";
+
+// "This Mac" polling: slow while only the badge is visible, faster while the panel is open.
+const MACHINE_POLL_COLLAPSED_MS = 10_000;
+const MACHINE_POLL_EXPANDED_MS = 3_000;
 
 const DEFAULT_PREFS: WidgetPreferences = { locked: false, alwaysOnTop: true, widgetVisible: false, pinnedProvider: null, autoRotateSeconds: 12, language: "zh-CN" };
 
@@ -30,6 +40,10 @@ export default function App() {
   const [expanded, setExpanded] = useState(false);
   const [expandedPlacement, setExpandedPlacement] = useState<WidgetPlacement>({ vertical: "below", horizontal: "right" });
   const expansionBusy = useRef(false);
+  const [machine, setMachine] = useState<MachineStatus | null>(null);
+  // The panel height the native window was last sized for; the layout renders with this so the
+  // DOM never claims more room than the window has.
+  const [appliedPanelHeight, setAppliedPanelHeight] = useState(BASE_PANEL_HEIGHT);
   const activeProviderRef = useRef<ProviderId | null>(null);
   const activeProviderInitialized = useRef(false);
   const activeProviderRefreshTimers = useRef<number[]>([]);
@@ -202,18 +216,169 @@ export default function App() {
     [descriptors],
   );
 
+  useEffect(() => {
+    let cancelled = false;
+    let timer: number | undefined;
+    const poll = async () => {
+      try {
+        const value = await fetchMachineStatus();
+        if (!cancelled) setMachine((current) => mergeMachineStatus(current, value));
+      } catch {
+        // Keep the last reading; a failed probe must not blank the card or flicker the badge.
+      } finally {
+        if (!cancelled) timer = window.setTimeout(() => void poll(), expanded ? MACHINE_POLL_EXPANDED_MS : MACHINE_POLL_COLLAPSED_MS);
+      }
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [expanded]);
+
+  // Claude windows strip: live terminals, polled every 2 s while the widget is on screen.
+  const [windowsReport, setWindowsReport] = useState<ClaudeWindowsReport>({ windows: [], machine: { unity: 0, codex: 0 } });
+  const claudeWindows = windowsReport.windows;
+  const [orbSize, setOrbSize] = useState<OrbSize>(() => readOrbSize());
+  const [stripSize, setStripSize] = useState<StripSize>(() => readStripSize());
+  const [nowSeconds, setNowSeconds] = useState(() => Math.floor(Date.now() / 1000));
+  const [windowsMode, setWindowsMode] = useState<WindowsMode>(() => readWindowsMode());
+  const [idleOpen, setIdleOpen] = useState(false);
+  const [windowsMessage, setWindowsMessage] = useState<string | null>(null);
+  const messageTimer = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    if (!preferences.widgetVisible) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const poll = async () => {
+      try {
+        const value = await fetchClaudeWindows();
+        if (!cancelled) setWindowsReport(value);
+      } catch {
+        // Keep the last list; one failed ps must not empty the strip.
+      } finally {
+        if (!cancelled) {
+          setNowSeconds(Math.floor(Date.now() / 1000));
+          timer = window.setTimeout(() => void poll(), WINDOWS_POLL_MS);
+        }
+      }
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [preferences.widgetVisible]);
+
+  const changeWindowsMode = useCallback((mode: WindowsMode) => {
+    setWindowsMode(mode);
+    writeWindowsMode(mode);
+  }, []);
+
+  const activateWindow = useCallback((tty: string) => {
+    void focusTerminalTab(tty).then((result) => {
+      const message = focusMessage(result, language);
+      window.clearTimeout(messageTimer.current);
+      setWindowsMessage(message);
+      if (message) messageTimer.current = window.setTimeout(() => setWindowsMessage(null), 4_000);
+    });
+  }, [language]);
+
+  useEffect(() => () => window.clearTimeout(messageTimer.current), []);
+
+  const orbBox = orbBoxSize(orbSize);
+  const hasMachineLine = windowsReport.machine.unity > 0 || windowsReport.machine.codex > 0;
+  const strip = stripLayout(claudeWindows, windowsMode, idleOpen, hasMachineLine, stripSize);
+  const compactSize = compactWindowSize(orbBox, strip);
+  useEffect(() => {
+    setOrbBox(orbBox);
+    void resizeCompactWidget(compactSize.width, compactSize.height).catch(() => undefined);
+  }, [orbBox, compactSize.width, compactSize.height]);
+
+  const resizeStrip = useCallback((size: StripSize, commit: boolean) => {
+    setStripSize(size);
+    if (commit) writeStripSize(size);
+  }, []);
+
+  // Right-click on the orb: 小/中/大 (+ reset the list size when it was dragged). The expanded
+  // layout was computed for the old size, so an open panel is closed first.
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
+  const toggleRef = useRef<() => void>(() => undefined);
+  const openOrbMenu = useCallback(() => {
+    const t = copy[language];
+    void showOrbMenu({
+      current: orbSize,
+      labels: { small: t.orbSizeSmall, medium: t.orbSizeMedium, large: t.orbSizeLarge, resetStrip: t.stripResetSize },
+      stripResized: stripSize !== null,
+      onSize: (size) => {
+        if (expandedRef.current) toggleRef.current();
+        setOrbSize(size);
+        writeOrbSize(size);
+      },
+      onResetStrip: () => resizeStrip(null, true),
+    }).catch(() => undefined);
+  }, [language, orbSize, stripSize, resizeStrip]);
+
+  // Report the drawn shapes after every render so clicks on the transparent rest of the window
+  // fall through (see src-tauri/src/hit_test.rs). Only changes are sent.
+  const lastRegions = useRef("");
+  const reportRegions = useCallback(() => {
+    const regions = collectHitRegions();
+    const key = JSON.stringify(regions);
+    if (key === lastRegions.current) return;
+    lastRegions.current = key;
+    void setHitRegions(regions).catch(() => { lastRegions.current = ""; });
+  }, []);
+  useLayoutEffect(() => { reportRegions(); });
+  useEffect(() => {
+    window.addEventListener("resize", reportRegions);
+    return () => window.removeEventListener("resize", reportRegions);
+  }, [reportRegions]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let cleanup: () => void = () => {};
+    void listenPointerRegion((inside) => {
+      document.body.classList.toggle("cc-pointer-outside", !inside);
+      if (!inside) window.dispatchEvent(new Event("cc-pointer-outside"));
+    }).then((value) => { if (cancelled) value(); else cleanup = value; }).catch(() => undefined);
+    return () => { cancelled = true; cleanup(); };
+  }, []);
+
+  const panelHeight = BASE_PANEL_HEIGHT + machineSectionHeight(machine);
+  const panelHeightRef = useRef(panelHeight);
+  panelHeightRef.current = panelHeight;
+  const badge = useMemo(() => orbBadge(machine), [machine]);
+
+  useEffect(() => {
+    if (!expanded || panelHeight === appliedPanelHeight) return;
+    let cancelled = false;
+    void resizeExpandedWidget(panelHeight).then((placement) => {
+      if (cancelled || placement === null) return;
+      setExpandedPlacement(placement);
+      setAppliedPanelHeight(panelHeight);
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [expanded, panelHeight, appliedPanelHeight]);
+
   const toggleExpanded = useCallback(() => {
     if (expansionBusy.current) return;
     const next = !expanded;
     expansionBusy.current = true;
     if (next) void refresh();
-    void setWidgetExpanded(next)
+    const height = panelHeightRef.current;
+    void setWidgetExpanded(next, height)
       .then((placement) => {
         setExpandedPlacement(placement);
+        setAppliedPanelHeight(next ? height : BASE_PANEL_HEIGHT);
         setExpanded(next);
       })
       .finally(() => { expansionBusy.current = false; });
   }, [expanded, refresh]);
+
+  toggleRef.current = toggleExpanded;
 
   useEffect(() => {
     if (preferences.widgetVisible || !expanded) return;
@@ -230,23 +395,32 @@ export default function App() {
 
   if (expanded) {
     return (
-      <div className={`expanded-widget expanded-widget--${expandedPlacement.vertical} expanded-widget--opens-${expandedPlacement.horizontal}`}>
+      <div
+        className={`expanded-widget expanded-widget--${expandedPlacement.vertical} expanded-widget--opens-${expandedPlacement.horizontal}`}
+        style={{ "--panel-height": `${appliedPanelHeight}px`, "--orb-box": `${orbBox}px` } as CSSProperties}
+      >
         <div className="expanded-widget-trigger">
-          <QuotaOrb
-            snapshot={current}
-            language={language}
-            descriptors={descriptorMap}
-            expanded
-            onDrag={() => startDragging()}
-            onHover={(value) => { if (value) void refresh(); }}
-            onToggleExpanded={toggleExpanded}
-          />
+          <OrbBox size={orbSize}>
+            <QuotaOrb
+              snapshot={current}
+              language={language}
+              descriptors={descriptorMap}
+              expanded
+              badge={badge}
+              machine={machine}
+              onDrag={() => startDragging()}
+              onHover={(value) => { if (value) void refresh(); }}
+              onToggleExpanded={toggleExpanded}
+              onContextMenu={openOrbMenu}
+            />
+          </OrbBox>
         </div>
         <div className="expanded-widget-panel">
           <QuotaDetails
             snapshots={orderedSnapshots}
             language={language}
             descriptors={descriptorMap}
+            machine={machine}
             onDrag={() => startDragging()}
             onToggleExpanded={toggleExpanded}
           />
@@ -256,14 +430,36 @@ export default function App() {
   }
 
   return (
-    <QuotaOrb
-      snapshot={current}
-      language={language}
-      descriptors={descriptorMap}
-      expanded={false}
-      onDrag={() => startDragging()}
-      onHover={(value) => { if (value) void refresh(); }}
-      onToggleExpanded={toggleExpanded}
-    />
+    <div className="compact-widget">
+      <OrbBox size={orbSize}>
+        <QuotaOrb
+          snapshot={current}
+          language={language}
+          descriptors={descriptorMap}
+          expanded={false}
+          badge={badge}
+          machine={machine}
+          onDrag={() => startDragging()}
+          onHover={(value) => { if (value) void refresh(); }}
+          onToggleExpanded={toggleExpanded}
+          onContextMenu={openOrbMenu}
+        />
+      </OrbBox>
+      {strip ? <ClaudeWindowsStrip
+        windows={claudeWindows}
+        machine={windowsReport.machine}
+        layout={strip}
+        onResize={resizeStrip}
+        nowSeconds={nowSeconds}
+        language={language}
+        mode={windowsMode}
+        onModeChange={changeWindowsMode}
+        idleOpen={idleOpen}
+        onIdleOpenChange={setIdleOpen}
+        onActivate={activateWindow}
+        onDrag={() => startDragging()}
+        message={windowsMessage}
+      /> : null}
+    </div>
   );
 }

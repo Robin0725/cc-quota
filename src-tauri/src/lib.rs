@@ -1,4 +1,10 @@
+mod claude_windows;
+mod away;
+mod edge;
 mod focus;
+mod hit_test;
+mod inbox_quota;
+mod machine;
 mod models;
 mod providers;
 mod strings;
@@ -1347,6 +1353,15 @@ fn update_tray_ui(app: &AppHandle, snapshots: &[ProviderSnapshot]) -> Result<(),
         None::<&str>,
     )
     .map_err(|error| error.to_string())?;
+    let pin_edge = CheckMenuItem::with_id(
+        app,
+        "pin_edge",
+        copy.pin_edge,
+        true,
+        preferences.edge_pinned,
+        None::<&str>,
+    )
+    .map_err(|error| error.to_string())?;
     let unlock = MenuItem::with_id(
         app,
         "unlock",
@@ -1390,6 +1405,7 @@ fn update_tray_ui(app: &AppHandle, snapshots: &[ProviderSnapshot]) -> Result<(),
         &separator_top as &dyn tauri::menu::IsMenuItem<tauri::Wry>,
         &toggle_widget,
         &always_on_top,
+        &pin_edge,
         &unlock,
         &refresh,
         &language,
@@ -1444,10 +1460,60 @@ fn refresh_tray_from_cache_deferred(app: &AppHandle) {
     let _ = app.run_on_main_thread(move || refresh_tray_from_cache(&handle));
 }
 
+fn refresh_tray_icon_from_cache_deferred(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let state = handle.state::<AppState>();
+        let snapshots = cached_snapshots(&state);
+        let Some(tray) = handle.tray_by_id("main") else {
+            return;
+        };
+        let ordered_snapshots: Vec<ProviderSnapshot> = providers::active()
+            .into_iter()
+            .map(|adapter| {
+                let descriptor = adapter.descriptor();
+                snapshots
+                    .iter()
+                    .find(|item| item.provider == descriptor.id)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        ProviderSnapshot::failure_for(
+                            descriptor.id,
+                            &descriptor.display_name.to_uppercase(),
+                            "unavailable",
+                            "",
+                        )
+                    })
+            })
+            .collect();
+        let now = Utc::now();
+        let weekly_mode = state.tray_weekly_mode.load(Ordering::Acquire);
+        let (pixels, width) = tray_icon_rgba_for_mode(&ordered_snapshots, &now, weekly_mode);
+        let result = tray.set_icon_with_as_template(
+            Some(Image::new_owned(pixels, width, TRAY_ICON_HEIGHT)),
+            false,
+        );
+        trace_tray_click(&format!("icon refresh weekly={weekly_mode} result={result:?}"));
+    });
+}
+
+fn trace_tray_click(message: &str) {
+    // Temporary local diagnostics: event kind and mode only; no account data.
+    let path = Path::new("/tmp/cc-quota-tray-click.log");
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{} {}", Utc::now().to_rfc3339(), message);
+    }
+}
+
 fn toggle_tray_quota_window(app: &AppHandle) {
     let state = app.state::<AppState>();
-    state.tray_weekly_mode.fetch_xor(true, Ordering::AcqRel);
-    refresh_tray_from_cache(app);
+    let previous = state.tray_weekly_mode.fetch_xor(true, Ordering::AcqRel);
+    trace_tray_click(if previous { "mode=5h" } else { "mode=weekly" });
+    // The left-click callback is still running inside AppKit's status-item event. Replacing the
+    // native menu here can make macOS reopen the menu (or abort) before the click finishes, so
+    // update only the icon on the next main-loop turn. The complete menu is refreshed by polling
+    // and remains available from the platform-standard right click.
+    refresh_tray_icon_from_cache_deferred(app);
 }
 
 fn unavailable_snapshots(message: &str) -> Vec<ProviderSnapshot> {
@@ -1603,6 +1669,8 @@ async fn fetch_snapshots_for_app(app: &AppHandle, force: bool) -> Vec<ProviderSn
     }
     let _ = update_tray_ui(app, &values);
     let _ = app.emit_to("widget", "snapshots-changed", values.clone());
+    // Phone mirror for the away-inbox (percentages and reset times only, see inbox_quota.rs).
+    inbox_quota::mirror(&values);
     drop(guard);
     values
 }
@@ -1655,6 +1723,9 @@ fn apply_lock(app: &AppHandle, locked: bool) -> Result<(), String> {
     let window = app
         .get_webview_window("widget")
         .ok_or_else(|| "widget window missing".to_string())?;
+    // Tell the click-through loop first: it must stand still while locked, and re-apply its own
+    // per-shape answer after an unlock (this call just forced the whole window one way).
+    hit_test::note_lock(locked);
     window
         .set_ignore_cursor_events(locked)
         .map_err(|_| "failed to toggle click-through".to_string())
@@ -1714,8 +1785,70 @@ fn set_preferences(
         .lock()
         .map_err(|_| "settings unavailable".to_string())?
         .clone();
-    commit_preferences(&app, &state, &previous, preferences.normalized(), true)?;
+    let mut next = preferences.normalized();
+    // The sidebar owns these; the widget's copy of the preferences may predate them.
+    next.edge_pinned = previous.edge_pinned;
+    next.edge_width = previous.edge_width;
+    commit_preferences(&app, &state, &previous, next, true)?;
     Ok(())
+}
+
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EdgeSettings {
+    pinned: bool,
+    width: u32,
+}
+
+impl From<&WidgetPreferences> for EdgeSettings {
+    fn from(value: &WidgetPreferences) -> Self {
+        Self { pinned: value.edge_pinned, width: value.edge_width }
+    }
+}
+
+/// Sidebar-only preference writes: no widget window side effects.
+fn update_edge_preferences(
+    state: &State<'_, AppState>,
+    mutate: impl FnOnce(&mut WidgetPreferences),
+) -> Result<EdgeSettings, String> {
+    let mut guard = state
+        .preferences
+        .lock()
+        .map_err(|_| "settings unavailable".to_string())?;
+    let mut next = guard.clone();
+    mutate(&mut next);
+    let next = next.normalized();
+    persist_preferences(&state.preferences_path, &next)?;
+    *guard = next;
+    Ok(EdgeSettings::from(&*guard))
+}
+
+#[tauri::command]
+fn get_edge_settings(state: State<'_, AppState>) -> Result<EdgeSettings, String> {
+    state
+        .preferences
+        .lock()
+        .map(|value| EdgeSettings::from(&*value))
+        .map_err(|_| "settings unavailable".into())
+}
+
+#[tauri::command]
+fn set_edge_pinned(pinned: bool, state: State<'_, AppState>) -> Result<EdgeSettings, String> {
+    edge::set_pinned(pinned);
+    update_edge_preferences(&state, |value| value.edge_pinned = pinned)
+}
+
+/// Live while dragging (`persist: false`), stored on release.
+#[tauri::command]
+fn set_edge_width(width: f64, persist: bool, state: State<'_, AppState>) -> Result<EdgeSettings, String> {
+    let width = edge::set_width(width);
+    if persist {
+        update_edge_preferences(&state, |value| value.edge_width = width)
+    } else {
+        let mut settings = get_edge_settings(state)?;
+        settings.width = width;
+        Ok(settings)
+    }
 }
 
 #[tauri::command]
@@ -1787,6 +1920,15 @@ fn handle_tray_menu(app: &AppHandle, id: &str) {
         "always_on_top" => update_preferences_from_tray(app, |preferences| {
             preferences.always_on_top = !preferences.always_on_top;
         }),
+        "pin_edge" => {
+            let state = app.state::<AppState>();
+            let pinned = state.preferences.lock().map(|value| !value.edge_pinned).unwrap_or(true);
+            edge::set_pinned(pinned);
+            if update_edge_preferences(&state, |value| value.edge_pinned = pinned).is_ok() {
+                let _ = app.emit_to(edge::EDGE_LABEL, "edge-pin", pinned);
+                refresh_tray_from_cache_deferred(app);
+            }
+        }
         "unlock" => update_preferences_from_tray(app, |preferences| {
             preferences.locked = false;
         }),
@@ -1886,7 +2028,7 @@ fn setup_tray(app: &tauri::App, language: &str) -> tauri::Result<()> {
             .collect::<Vec<_>>()
             .join(" & ")
     );
-    TrayIconBuilder::with_id("main")
+    let tray = TrayIconBuilder::with_id("main")
         .icon(Image::new_owned(pixels, width, TRAY_ICON_HEIGHT))
         .icon_as_template(false)
         .menu(&menu)
@@ -1896,6 +2038,9 @@ fn setup_tray(app: &tauri::App, language: &str) -> tauri::Result<()> {
         .tooltip(tooltip)
         .on_menu_event(|app, event| handle_tray_menu(app, event.id.as_ref()))
         .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button, button_state, .. } = &event {
+                trace_tray_click(&format!("click {button:?} {button_state:?}"));
+            }
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
@@ -1906,6 +2051,10 @@ fn setup_tray(app: &tauri::App, language: &str) -> tauri::Result<()> {
             }
         })
         .build(app)?;
+    // Keep this explicit at runtime as well as on the builder. AppKit owns the status-item menu
+    // and can otherwise retain its default left-click behavior after the item is created.
+    tray.set_show_menu_on_left_click(false)?;
+    trace_tray_click("tray ready macos27-pr365 build");
     Ok(())
 }
 
@@ -1930,6 +2079,7 @@ pub fn run() {
         .plugin(
             WindowStateBuilder::default()
                 .with_state_flags(StateFlags::POSITION)
+                .with_denylist(&[edge::EDGE_LABEL])
                 .build(),
         )
         .setup(|app| {
@@ -2003,6 +2153,14 @@ pub fn run() {
             // Subscribe before the widget's first poll, so early CLI activity is not missed.
             providers::activity::start();
             let _ = apply_lock(app.handle(), preferences.locked);
+            edge::init(preferences.edge_pinned, preferences.edge_width);
+            if let Err(error) = edge::create_window(app) {
+                eprintln!("edge panel unavailable: {error}");
+            }
+            if !edge::install_hotkeys() {
+                eprintln!("shortcut {} unavailable", edge::SHORTCUT_LABEL);
+            }
+            hit_test::start(app.handle().clone());
             let _ = apply_widget_visibility(app.handle(), preferences.widget_visible);
             refresh_tray_from_cache(app.handle());
 
@@ -2038,9 +2196,25 @@ pub fn run() {
             set_widget_always_on_top,
             set_widget_visible,
             get_provider_focus_state,
-            get_provider_descriptors
+            get_provider_descriptors,
+            machine::get_machine_status,
+            claude_windows::get_claude_windows,
+            claude_windows::focus_terminal_tab,
+            hit_test::set_hit_regions,
+            edge::edge_panel_close,
+            get_edge_settings,
+            set_edge_pinned,
+            set_edge_width,
+            away::get_away_mode,
+            away::set_away_mode
         ])
         .on_window_event(|window, event| {
+            if window.label() == edge::EDGE_LABEL {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                }
+                return;
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let app = window.app_handle();
