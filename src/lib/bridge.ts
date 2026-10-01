@@ -1,4 +1,4 @@
-import type { ClaudeWindow, ClaudeWindowsReport, FocusTabResult, MachineStatus, ProviderDescriptorDto, ProviderId, ProviderSnapshot, WidgetPreferences } from "../types";
+import type { ClaudeWindow, ClaudeWindowsReport, FocusTabResult, MachineStatus, ProviderDescriptorDto, ProviderId, ProviderSnapshot, QuotaExtras, WidgetPreferences } from "../types";
 
 const defaultPreferences: WidgetPreferences = { locked: false, alwaysOnTop: true, widgetVisible: false, pinnedProvider: null, autoRotateSeconds: 12, language: "zh-CN" };
 /** The orb's own square (orb + margin). Mutable: the orb has three sizes; see `setOrbBox`. */
@@ -542,4 +542,49 @@ export async function listenDesktopEvents(handlers: {
     throw error;
   }
   return () => { unlistenPreferences(); unlistenSnapshots(); };
+}
+
+/** Browser stand-in for `get_quota_extras`: two relays, one with an expiry the relay reported. */
+export const mockQuotaExtras = (now = Date.now()): QuotaExtras => ({
+  relays: [
+    { id: "claude-relay", displayName: "Claude 中转站", plan: null, balance: { remaining: 35.42, unit: "USD" }, daily: { remaining: 35.42, limit: 300, unit: "USD", resetsAt: new Date(now + 5 * 3_600_000).toISOString() }, isActive: true, expiresAt: new Date(now + 6.3 * 86_400_000).toISOString(), status: "ok", updatedAt: new Date(now).toISOString(), message: null },
+    { id: "codex-relay", displayName: "Codex 中转站", plan: null, balance: { remaining: 459.32, unit: "USD" }, isActive: true, expiresAt: new Date(now + 2.4 * 86_400_000).toISOString(), status: "ok", updatedAt: new Date(now).toISOString(), message: null },
+  ],
+  expiry: {
+    claude: { expiresAt: new Date(now + 23.4 * 86_400_000).toISOString(), source: "manual" },
+    codex: { expiresAt: null, source: null },
+    kimicode: { expiresAt: null, source: null },
+    "claude-relay": { expiresAt: new Date(now + 6.3 * 86_400_000).toISOString(), source: "auto" },
+    "codex-relay": { expiresAt: new Date(now + 2.4 * 86_400_000).toISOString(), source: "auto" },
+  },
+});
+
+export async function fetchQuotaExtras(): Promise<QuotaExtras> {
+  if (!isTauri()) return mockQuotaExtras();
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<QuotaExtras>("get_quota_extras");
+}
+
+/** `expiresAt` is ISO; `null` clears the manual date. Returns the refreshed extras. */
+export async function setSubscriptionExpiry(id: string, expiresAt: string | null): Promise<QuotaExtras> {
+  if (!isTauri()) {
+    const extras = mockQuotaExtras();
+    extras.expiry[id] = expiresAt ? { expiresAt, source: "manual" } : { expiresAt: null, source: null };
+    return extras;
+  }
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<QuotaExtras>("set_subscription_expiry", { id, expiresAt });
+}
+
+/** The last official round from the cache, never triggering a fetch (sidebar countdowns). */
+export async function fetchCachedSnapshots(): Promise<ProviderSnapshot[]> {
+  if (!isTauri()) return mockProviderSnapshots();
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<ProviderSnapshot[]>("get_cached_snapshots");
+}
+
+export async function listenQuotaExtras(handler: (value: QuotaExtras) => void): Promise<() => void> {
+  if (!isTauri()) return () => undefined;
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<QuotaExtras>("quota-extras-changed", (event) => handler(event.payload));
 }

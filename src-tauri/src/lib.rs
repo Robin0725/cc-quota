@@ -1,12 +1,14 @@
 mod claude_windows;
 mod away;
 mod edge;
+mod expiry;
 mod focus;
 mod hit_test;
 mod inbox_quota;
 mod machine;
 mod models;
 mod providers;
+mod relay;
 mod strings;
 
 use std::{
@@ -1651,12 +1653,16 @@ async fn fetch_snapshots_for_app(app: &AppHandle, force: bool) -> Vec<ProviderSn
         }
     }
 
-    let incoming = futures_util::future::join_all(
-        providers::active()
-            .into_iter()
-            .map(|adapter| fetch_within_budget(adapter, &state.client)),
-    )
-    .await;
+    // Relays ride along on the official rounds but throttle themselves (see relay.rs), so they
+    // are never asked more often than the official providers.
+    let (incoming, relays_refreshed) = tokio::join!(
+        futures_util::future::join_all(
+            providers::active()
+                .into_iter()
+                .map(|adapter| fetch_within_budget(adapter, &state.client)),
+        ),
+        relay::refresh_if_due(&state.client),
+    );
     let current = state
         .snapshot_cache
         .lock()
@@ -1671,6 +1677,9 @@ async fn fetch_snapshots_for_app(app: &AppHandle, force: bool) -> Vec<ProviderSn
     let _ = app.emit_to("widget", "snapshots-changed", values.clone());
     // Phone mirror for the away-inbox (percentages and reset times only, see inbox_quota.rs).
     inbox_quota::mirror(&values);
+    if relays_refreshed {
+        emit_quota_extras(app);
+    }
     drop(guard);
     values
 }
@@ -1683,6 +1692,68 @@ async fn get_snapshots(app: AppHandle) -> Result<Vec<ProviderSnapshot>, String> 
 #[tauri::command]
 async fn refresh_snapshots(app: AppHandle) -> Result<Vec<ProviderSnapshot>, String> {
     Ok(fetch_snapshots_for_app(&app, true).await)
+}
+
+/// Whatever the last round left in the cache, without starting a fetch. The sidebar polls this
+/// once a minute for its countdowns; it must not turn into extra quota requests.
+#[tauri::command]
+fn get_cached_snapshots(state: State<'_, AppState>) -> Vec<ProviderSnapshot> {
+    cached_snapshots(&state)
+}
+
+/// Relay balances plus the resolved subscription expiry of every source the UI shows.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct QuotaExtras {
+    relays: Vec<relay::RelaySnapshot>,
+    expiry: std::collections::BTreeMap<String, expiry::ExpiryInfo>,
+}
+
+fn quota_extras() -> QuotaExtras {
+    let relays = relay::cached();
+    let manual = expiry::manual();
+    let mut map = std::collections::BTreeMap::new();
+    for adapter in providers::all() {
+        let id = adapter.descriptor().id;
+        map.insert(id.to_string(), expiry::resolve(&manual, id, None));
+    }
+    for source in relay::SOURCES {
+        let auto = relays
+            .iter()
+            .find(|item| item.id == source.id)
+            .and_then(|item| item.expires_at.as_deref());
+        map.insert(source.id.to_string(), expiry::resolve(&manual, source.id, auto));
+    }
+    QuotaExtras { relays, expiry: map }
+}
+
+fn emit_quota_extras(app: &AppHandle) {
+    let extras = quota_extras();
+    let _ = app.emit_to("widget", "quota-extras-changed", extras.clone());
+    let _ = app.emit_to(edge::EDGE_LABEL, "quota-extras-changed", extras);
+    inbox_quota::remirror();
+}
+
+#[tauri::command]
+async fn get_quota_extras(app: AppHandle) -> Result<QuotaExtras, String> {
+    // First call after launch may arrive before the first round; read the relays once then.
+    if relay::cached().is_empty() {
+        let client = app.state::<AppState>().client.clone();
+        if relay::refresh_if_due(&client).await {
+            emit_quota_extras(&app);
+        }
+    }
+    Ok(quota_extras())
+}
+
+#[tauri::command]
+fn set_subscription_expiry(app: AppHandle, id: String, expires_at: Option<String>) -> Result<QuotaExtras, String> {
+    if !providers::is_known(&id) && !relay::is_relay(&id) {
+        return Err("unknown source".into());
+    }
+    expiry::set(&id, expires_at.as_deref())?;
+    emit_quota_extras(&app);
+    Ok(quota_extras())
 }
 
 /// Single source of provider identity for the UI: ids, names, badges and accent colours all come
@@ -2093,6 +2164,7 @@ pub fn run() {
 
             let data_dir = app.path().app_config_dir()?;
             let preferences_path = data_dir.join("preferences.json");
+            expiry::init(data_dir.join(expiry::FILE_NAME));
             let accessibility_recovery_path = data_dir.join(ACCESSIBILITY_RECOVERY_MARKER);
             let legacy_preferences_path = data_dir.parent().map(|parent| {
                 parent
@@ -2190,6 +2262,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_snapshots,
             refresh_snapshots,
+            get_cached_snapshots,
+            get_quota_extras,
+            set_subscription_expiry,
             get_preferences,
             set_preferences,
             set_widget_locked,

@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { EdgePanel } from "./EdgePanel";
-import { mockClaudeWindowsReport } from "../lib/bridge";
+import { mockClaudeWindowsReport, mockProviderDescriptors, mockProviderSnapshots, mockQuotaExtras } from "../lib/bridge";
 
 const now = 1_790_000_000;
 
@@ -72,5 +72,31 @@ describe("EdgePanel sidebar controls", () => {
   it("has a width handle on the left edge", () => {
     const { container } = render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now }} />);
     expect(container.querySelector(".ep-resize")?.getAttribute("role")).toBe("separator");
+  });
+
+  it("lists every quota source with 5h / weekly countdowns, relay balances and subscription days", () => {
+    const fixed = new Date();
+    const quota = { snapshots: mockProviderSnapshots(), extras: mockQuotaExtras(fixed.getTime()), descriptors: mockProviderDescriptors(), now: fixed };
+    const { container } = render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now, quota }} />);
+    const rows = [...container.querySelectorAll(".eq-row")];
+    expect(rows.map((row) => row.querySelector("strong")?.textContent)).toEqual(["Codex", "Claude", "Kimi Code", "Claude 中转站", "Codex 中转站"]);
+    const claudeLines = [...rows[1].querySelectorAll(".eq-line > span")].map((item) => item.textContent);
+    expect(claudeLines[0]).toMatch(/^5h：1时5[23]分后（\d\d:\d\d）$/);
+    expect(claudeLines[1]).toMatch(/^周：4天12时后（周.）$/);
+    expect(rows[1].querySelector(".sub-chip")?.textContent).toBe("订阅：剩23天");
+    expect(rows[3].querySelector(".eq-balance")?.textContent).toBe("$35.42");
+    expect(rows[4].querySelector(".sub-chip")?.className).toContain("sub-chip--critical");
+  });
+
+  it("keeps an official source without a reading, so its subscription date stays reachable", () => {
+    const fixed = new Date();
+    const [codex, claude] = mockProviderSnapshots();
+    const failed = { ...claude, shortWindow: null, weeklyWindow: null, status: "unavailable" as const, message: "HTTP 401" };
+    const quota = { snapshots: [codex, failed], extras: mockQuotaExtras(fixed.getTime()), descriptors: mockProviderDescriptors(), now: fixed };
+    const { container } = render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now, quota }} />);
+    const row = [...container.querySelectorAll(".eq-row")][1];
+    expect(row.querySelector("strong")?.textContent).toBe("Claude");
+    expect(row.querySelector(".eq-line")?.textContent).toBe("暂时读不到额度");
+    expect(row.querySelector(".sub-chip")?.textContent).toBe("订阅：剩23天");
   });
 });

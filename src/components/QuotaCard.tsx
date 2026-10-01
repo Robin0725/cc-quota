@@ -1,8 +1,10 @@
-import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { clampPercent, formatResetTime, hoursUntilReset, preferredWindow, quotaTier, RESET_DOT_COUNT } from "../lib/format";
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { clampPercent, hoursUntilReset, preferredWindow, quotaTier, RESET_DOT_COUNT } from "../lib/format";
 import { copy, normalizeLanguage } from "../lib/i18n";
 import type { CSSProperties } from "react";
-import type { Language, MachineStatus, ProviderDescriptorDto, ProviderSnapshot } from "../types";
+import type { Language, MachineStatus, ProviderDescriptorDto, ProviderSnapshot, QuotaExtras, RelaySnapshot } from "../types";
+import { dailyQuota, formatBalance, shownRelays, useMinuteNow, windowCountdown } from "../lib/countdown";
+import { ExpiryPicker, SubscriptionChip } from "./Subscription";
 import { dangerHeightPercent, dangerTier, diskDanger, memoryDanger, orbMachineSummary, type OrbBadge } from "../lib/machine";
 import { MachineCard } from "./MachineCard";
 
@@ -33,6 +35,54 @@ interface DetailsProps {
   descriptors?: ProviderDescriptorMap;
   /** The "this Mac" card; `undefined` leaves it out entirely, `null` shows it still loading. */
   machine?: MachineStatus | null;
+  /** Relays and subscription expiry dates; absent hides the relay card and the 订阅 chips. */
+  extras?: QuotaExtras | null;
+  /** Save (ISO) or clear (`null`) a manual subscription expiry. */
+  onSetExpiry?: (id: string, expiresAt: string | null) => void;
+  /** Fixed clock for tests and the playground; otherwise ticks every minute. */
+  now?: Date;
+}
+
+/**
+ * Fixed-height relay card under the provider list (like the "this Mac" card), so the window can
+ * be sized before render: see {@link relaySectionHeight}. Change a height here, change it there.
+ */
+export const RELAY_ROW_HEIGHT = 22;
+const RELAY_CARD_CHROME = 8 + 14 + 2; // margin-top + vertical padding + borders
+
+export function relaySectionHeight(extras: QuotaExtras | null | undefined): number {
+  const count = shownRelays(extras?.relays).length;
+  return count === 0 ? 0 : RELAY_CARD_CHROME + count * RELAY_ROW_HEIGHT;
+}
+
+function RelayCard({ relays, extras, now, language, onEdit, descriptors }: {
+  relays: RelaySnapshot[];
+  extras: QuotaExtras;
+  now: Date;
+  language: Language;
+  onEdit?: (id: string, title: string) => void;
+  descriptors?: ProviderDescriptorMap;
+}) {
+  return (
+    <section className="detail-relays" aria-label={language === "en" ? "Relays" : "中转站"}>
+      {relays.map((relay) => {
+        const accent = descriptors?.[relay.id.replace(/-relay$/, "")]?.accentHex;
+        const daily = dailyQuota(relay.daily, now, language);
+        return (
+          <div className={`detail-relay${relay.status === "ok" ? "" : " detail-relay--stale"}`} key={relay.id} style={accent ? ({ "--provider-accent": accent } as CSSProperties) : undefined}>
+            <i aria-hidden="true" />
+            <strong>{relay.displayName}</strong>
+            {daily ? (
+              <b className={daily.empty ? "is-empty" : undefined} title={`${language === "en" ? "Daily cap" : "每日上限"} ${daily.limit}${daily.reset ? ` · ${daily.reset}` : ""}`}>
+                <small>{language === "en" ? "today" : "今日"}</small>{daily.amount}
+              </b>
+            ) : <b title={relay.message ?? undefined}>{formatBalance(relay.balance)}</b>}
+            <SubscriptionChip info={extras.expiry[relay.id]} now={now} language={language} onEdit={onEdit ? () => onEdit(relay.id, relay.displayName) : undefined} />
+          </div>
+        );
+      })}
+    </section>
+  );
 }
 
 /**
@@ -298,8 +348,25 @@ function backdropGlow(snapshots: ProviderSnapshot[], descriptors?: ProviderDescr
   return { backgroundImage: layers.join(", ") };
 }
 
-export const QuotaDetails = memo(function QuotaDetails({ snapshots, onDrag, onToggleExpanded, language = "zh-CN", descriptors, machine }: DetailsProps) {
+export const QuotaDetails = memo(function QuotaDetails({ snapshots, onDrag, onToggleExpanded, language = "zh-CN", descriptors, machine, extras, onSetExpiry, now: fixedNow }: DetailsProps) {
   const activeLanguage = normalizeLanguage(language);
+  const now = useMinuteNow(fixedNow);
+  const [editing, setEditing] = useState<{ id: string; title: string } | null>(null);
+  const edit = onSetExpiry ? (id: string, title: string) => setEditing({ id, title }) : undefined;
+  const relays = shownRelays(extras?.relays);
+  let picker: ReactNode = null;
+  if (editing && extras && onSetExpiry) {
+    picker = (
+      <ExpiryPicker
+        title={editing.title}
+        info={extras.expiry[editing.id]}
+        now={now}
+        language={activeLanguage}
+        onPick={(value) => { onSetExpiry(editing.id, value); setEditing(null); }}
+        onClose={() => setEditing(null)}
+      />
+    );
+  }
   const dragInteractions = useDrag(onDrag);
   const labels = activeLanguage === "en"
     ? { title: "Quota details", weekly: "Weekly", noWeekly: "No weekly window", loading: "Reading quota" }
@@ -356,7 +423,10 @@ export const QuotaDetails = memo(function QuotaDetails({ snapshots, onDrag, onTo
               ) : null}
               <div className="detail-provider-heading">
                 <div><i aria-hidden="true" /><strong>{snapshot.displayName}</strong></div>
-                <span>{snapshot.plan ?? copy[activeLanguage].accountFallback}{isStale ? " · STALE" : ""}</span>
+                <span className="detail-heading-right">
+                  <span>{snapshot.plan ?? copy[activeLanguage].accountFallback}{isStale ? " · STALE" : ""}</span>
+                  {extras ? <SubscriptionChip info={extras.expiry[snapshot.provider]} now={now} language={activeLanguage} onEdit={edit ? () => edit(snapshot.provider, snapshot.displayName) : undefined} /> : null}
+                </span>
               </div>
               {selected && percent !== null ? (
                 <>
@@ -367,7 +437,7 @@ export const QuotaDetails = memo(function QuotaDetails({ snapshots, onDrag, onTo
                       weekly one. */}
                   <div className="detail-primary">
                     <strong>{percent}<small>%</small></strong>
-                    <span>{formatResetTime(selected.value.resetsAt, new Date(), activeLanguage)}</span>
+                    <span>{windowCountdown(selected.kind, selected.value, now, activeLanguage)}</span>
                   </div>
                   <div className={`detail-progress detail-progress--tier-${quotaTier(percent)}`} role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
                     <i style={{ width: `${percent}%` }} />
@@ -384,7 +454,7 @@ export const QuotaDetails = memo(function QuotaDetails({ snapshots, onDrag, onTo
                             the short window's and cannot be inferred from it. */}
                         <span>
                           {weekly && weeklyPercent !== null
-                            ? `${labels.weekly} ${weeklyPercent}% · ${formatResetTime(weekly.resetsAt, new Date(), activeLanguage)}`
+                            ? `${windowCountdown("weekly", weekly, now, activeLanguage)} · ${weeklyPercent}%`
                             : labels.noWeekly}
                         </span>
                       </div>
@@ -411,7 +481,9 @@ export const QuotaDetails = memo(function QuotaDetails({ snapshots, onDrag, onTo
           );
         }) : <p className="details-loading">{labels.loading}</p>}
       </div>
+      {extras && relays.length > 0 ? <RelayCard relays={relays} extras={extras} now={now} language={activeLanguage} onEdit={edit} descriptors={descriptors} /> : null}
       {machine !== undefined ? <MachineCard status={machine} language={activeLanguage} /> : null}
+      {picker}
     </main>
   );
 });

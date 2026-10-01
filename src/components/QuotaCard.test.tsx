@@ -6,7 +6,8 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProviderSnapshot } from "../types";
-import { QuotaDetails, QuotaOrb } from "./QuotaCard";
+import { QuotaDetails, QuotaOrb, relaySectionHeight, RELAY_ROW_HEIGHT } from "./QuotaCard";
+import { mockQuotaExtras } from "../lib/bridge";
 
 if (!window.PointerEvent) {
   window.PointerEvent = MouseEvent as typeof PointerEvent;
@@ -181,7 +182,7 @@ describe("floating widget interactions", () => {
       const { container } = render(<QuotaDetails snapshots={[codex]} onDrag={() => undefined} onToggleExpanded={() => undefined} language="en" />);
       const primary = container.querySelector(".detail-primary > span");
 
-      expect(primary?.textContent).toBe("resets in 2h 30m");
+      expect(primary?.textContent).toMatch(/^5h: in 2h 30m \(\d\d:\d\d\)$/);
     } finally {
       vi.useRealTimers();
     }
@@ -196,7 +197,7 @@ describe("floating widget interactions", () => {
       const weeklyOnly: ProviderSnapshot = { ...codex, shortWindow: null };
       const { container } = render(<QuotaDetails snapshots={[weeklyOnly]} onDrag={() => undefined} onToggleExpanded={() => undefined} language="en" />);
 
-      expect(container.querySelector(".detail-primary > span")?.textContent).toBe("resets in 2d 0h");
+      expect(container.querySelector(".detail-primary > span")?.textContent).toMatch(/^Week: in 2d 0h \(\w{3}\)$/);
     } finally {
       vi.useRealTimers();
     }
@@ -210,7 +211,7 @@ describe("floating widget interactions", () => {
     try {
       const { container } = render(<QuotaDetails snapshots={[codex]} onDrag={() => undefined} onToggleExpanded={() => undefined} language="en" />);
 
-      expect(container.querySelector(".detail-meta span")?.textContent).toBe("Weekly 72% · resets in 2d 0h");
+      expect(container.querySelector(".detail-meta span")?.textContent).toMatch(/^Week: in 2d 0h \(\w{3}\) · 72%$/);
     } finally {
       vi.useRealTimers();
     }
@@ -462,5 +463,51 @@ describe("this Mac status", () => {
     expect(container.querySelector(".machine-unity-title")?.textContent).toBe("Unity: not running");
     rerender(<QuotaDetails snapshots={[codex]} onDrag={() => undefined} onToggleExpanded={() => undefined} />);
     expect(container.querySelector(".detail-machine")).toBeNull();
+  });
+
+  describe("subscription and relays", () => {
+    const fixedNow = new Date(2026, 9, 1, 14, 27);
+
+    it("shows each card's subscription chip and a relay card with balances", () => {
+      const extras = mockQuotaExtras(fixedNow.getTime());
+      const claude: ProviderSnapshot = { ...codex, provider: "claude", displayName: "CLAUDE" };
+      const { container } = render(<QuotaDetails snapshots={[codex, claude]} extras={extras} now={fixedNow} onSetExpiry={() => undefined} onDrag={() => undefined} onToggleExpanded={() => undefined} />);
+      const chips = [...container.querySelectorAll(".detail-provider .sub-chip")].map((item) => item.textContent);
+      expect(chips).toEqual(["订阅：未设置", "订阅：剩23天"]);
+      const relays = [...container.querySelectorAll(".detail-relay")];
+      // Daily-capped relay: today's remaining plus when it refills; plain relay: its balance.
+      expect(relays[0].querySelector("b")?.textContent).toBe("今日$35.42");
+      expect(relays[0].querySelector("b")?.getAttribute("title")).toBe("每日上限 $300 · 今天19:27重置");
+      expect(relays[1].querySelector("b")?.textContent).toBe("$459.32");
+      // Relay dates come from the relay itself: tagged 自动, not clickable, red at ≤ 3 days.
+      const codexRelayChip = relays[1].querySelector(".sub-chip");
+      expect(codexRelayChip?.tagName).toBe("SPAN");
+      expect(codexRelayChip?.textContent).toBe("订阅：剩2天自动");
+      expect(codexRelayChip?.className).toContain("sub-chip--critical");
+    });
+
+    it("sets a manual date from the month picker, and clears it", () => {
+      const extras = mockQuotaExtras(fixedNow.getTime());
+      const saved: (string | null)[] = [];
+      const claude: ProviderSnapshot = { ...codex, provider: "claude", displayName: "CLAUDE" };
+      const { container } = render(<QuotaDetails snapshots={[claude]} extras={extras} now={fixedNow} onSetExpiry={(_, value) => saved.push(value)} onDrag={() => undefined} onToggleExpanded={() => undefined} />);
+      fireEvent.click(container.querySelector("button.sub-chip")!);
+      expect(container.querySelector(".sub-picker")).not.toBeNull();
+      const day = [...container.querySelectorAll(".sub-picker-grid button")].find((item) => item.textContent === "20")!;
+      fireEvent.click(day);
+      expect(container.querySelector(".sub-picker")).toBeNull();
+      const picked = new Date(saved[0]!);
+      expect([picked.getMonth(), picked.getDate(), picked.getHours()]).toEqual([9, 20, 23]);
+      fireEvent.click(container.querySelector("button.sub-chip")!);
+      fireEvent.click(screen.getByText("清除"));
+      expect(saved[1]).toBeNull();
+    });
+
+    it("sizes the relay card before render from the relay count", () => {
+      expect(relaySectionHeight(null)).toBe(0);
+      const extras = mockQuotaExtras(fixedNow.getTime());
+      expect(relaySectionHeight(extras)).toBe(24 + 2 * RELAY_ROW_HEIGHT);
+      expect(relaySectionHeight({ ...extras, relays: extras.relays.map((item) => ({ ...item, status: "not_configured" as const })) })).toBe(0);
+    });
   });
 });

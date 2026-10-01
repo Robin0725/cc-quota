@@ -1,14 +1,14 @@
 import { useState } from "react";
 import originalOrbReference from "../../docs/images/quota-orb.png";
 import type { CSSProperties } from "react";
-import { BASE_PANEL_HEIGHT, mockClaudeWindows, mockClaudeWindowsReport, mockMachineStatus, mockMachineStatusAlert, mockProviderDescriptors, mockProviderSnapshots } from "../lib/bridge";
+import { BASE_PANEL_HEIGHT, mockClaudeWindows, mockClaudeWindowsReport, mockMachineStatus, mockMachineStatusAlert, mockProviderDescriptors, mockProviderSnapshots, mockQuotaExtras } from "../lib/bridge";
 import { machineSectionHeight, orbBadge } from "../lib/machine";
 import { compactWindowSize, orbBoxSize, stripLayout, type OrbSize, type StripSize, type WindowsMode } from "../lib/windows";
 import type { ClaudeWindow, Language, MachineJobs, MachineStatus, ProviderSnapshot } from "../types";
 import { EdgePanel } from "./EdgePanel";
 import { OrbBox } from "./OrbBox";
 import { ClaudeWindowsStrip } from "./ClaudeWindowsStrip";
-import { QuotaDetails, QuotaOrb, type ProviderDescriptorMap } from "./QuotaCard";
+import { QuotaDetails, QuotaOrb, relaySectionHeight, type ProviderDescriptorMap } from "./QuotaCard";
 
 const descriptors = mockProviderDescriptors();
 const descriptorMap: ProviderDescriptorMap = Object.fromEntries(descriptors.map((item) => [item.id, item]));
@@ -124,9 +124,10 @@ export function DesignPlayground() {
   const railState = railStates.find((item) => item.value === mode);
   const machine = railState ? railMachine(railState) : mode === "machine-alert" ? machineAlert : mode === "machine-alert-idle" ? machineAlertNoUnity : machineNormal;
   const snapshot = mode === "weekly" ? weeklyCodex : isAlertMode || railState ? codex : snapshotsByProvider.get(mode) ?? null;
+  const extras = mockQuotaExtras();
   const panel = (
-    <div className="design-panel-frame" style={{ "--panel-height": `${BASE_PANEL_HEIGHT + machineSectionHeight(machine)}px` } as CSSProperties}>
-      <QuotaDetails snapshots={panelSnapshots} language="zh-CN" descriptors={descriptorMap} machine={machine} onDrag={() => undefined} onToggleExpanded={() => undefined} />
+    <div className="design-panel-frame" style={{ "--panel-height": `${BASE_PANEL_HEIGHT + machineSectionHeight(machine) + relaySectionHeight(extras)}px` } as CSSProperties}>
+      <QuotaDetails snapshots={panelSnapshots} language="zh-CN" descriptors={descriptorMap} machine={machine} extras={extras} onSetExpiry={() => undefined} onDrag={() => undefined} onToggleExpanded={() => undefined} />
     </div>
   );
   const orb = (
@@ -139,7 +140,7 @@ export function DesignPlayground() {
   const preview = edgeState
     ? (
       <div className={`design-edge-frame${edgeState.dark ? " design-edge-frame--dark" : ""}`}>
-        <EdgePanel key={edgeState.value} preview={{ report: edgeState.empty ? { windows: [], machine: { unity: 0, codex: 0 } } : mockClaudeWindowsReport(), nowSeconds: Math.floor(Date.now() / 1000), dark: edgeState.dark, message: edgeState.message, pinned: edgeState.pinned, away: edgeState.away }} />
+        <EdgePanel key={edgeState.value} preview={{ report: edgeState.empty ? { windows: [], machine: { unity: 0, codex: 0 } } : mockClaudeWindowsReport(), nowSeconds: Math.floor(Date.now() / 1000), dark: edgeState.dark, message: edgeState.message, pinned: edgeState.pinned, away: edgeState.away, quota: { snapshots: mockProviderSnapshots(), extras, descriptors: mockProviderDescriptors() } }} />
       </div>
     )
     : windowState

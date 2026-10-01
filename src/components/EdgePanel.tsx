@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { PointerEvent as ReactPointerEvent } from "react";
+import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import { PushPin } from "@phosphor-icons/react";
-import { clampEdgeWidth, edgePanelClose, fetchClaudeWindows, focusTerminalTab, getAwayMode, getEdgeSettings, getPreferences, listenEdgePanel, listenEdgePin, setAwayMode, setEdgePinned, setEdgeWidth } from "../lib/bridge";
+import { clampEdgeWidth, edgePanelClose, fetchCachedSnapshots, fetchClaudeWindows, fetchProviderDescriptors, fetchQuotaExtras, focusTerminalTab, getAwayMode, getEdgeSettings, getPreferences, listenEdgePanel, listenEdgePin, listenQuotaExtras, setAwayMode, setEdgePinned, setEdgeWidth, setSubscriptionExpiry } from "../lib/bridge";
+import { clampPercent, isSnapshotDisplayable, quotaTier } from "../lib/format";
+import { dailyQuota, formatBalance, shownRelays, useMinuteNow, windowCountdown } from "../lib/countdown";
+import { ExpiryPicker, SubscriptionChip } from "./Subscription";
 import { copy, normalizeLanguage } from "../lib/i18n";
 import { focusMessage, formatWaitMinutes, isCodexWindow, machineJobsText, showsMinutes, sortWindows, stateText, WINDOWS_POLL_MS } from "../lib/windows";
-import type { ClaudeWindowsReport, Language } from "../types";
+import type { ClaudeWindowsReport, Language, ProviderDescriptorDto, ProviderSnapshot, QuotaExtras, UsageWindow } from "../types";
 
 /** Matches `edge::SHORTCUT_LABEL` in Rust. */
 export const EDGE_SHORTCUT = "⌃⌥⌘T";
@@ -13,7 +16,99 @@ export const AWAY_POLL_MS = 3_000;
 
 interface Props {
   /** Playground: fixed data, always open, no bridge calls. */
-  preview?: { report: ClaudeWindowsReport; language?: Language; nowSeconds: number; message?: string; dark?: boolean; pinned?: boolean; away?: boolean };
+  preview?: { report: ClaudeWindowsReport; language?: Language; nowSeconds: number; message?: string; dark?: boolean; pinned?: boolean; away?: boolean; quota?: EdgeQuota };
+}
+
+/** Quota block data; the playground and tests pass it in, the desktop build reads it from Rust. */
+export interface EdgeQuota {
+  snapshots: ProviderSnapshot[];
+  extras: QuotaExtras | null;
+  descriptors: ProviderDescriptorDto[];
+  now?: Date;
+}
+
+function WindowLine({ kind, window, now, language }: { kind: "short" | "weekly"; window: UsageWindow | null; now: Date; language: Language }) {
+  if (!window) return null;
+  const percent = clampPercent(window.remainingPercent);
+  return (
+    <span className="eq-line">
+      <span>{windowCountdown(kind, window, now, language)}</span>
+      <b className={`eq-pct eq-pct--${quotaTier(percent)}`}>{percent}%</b>
+    </span>
+  );
+}
+
+/**
+ * Every source on one glance: official accounts with their 5h / weekly countdowns, relays with
+ * their balance, and each one's subscription expiry (click to set; relay-reported dates are
+ * automatic). Countdowns tick every minute; the data itself is the cache of the last round.
+ */
+export function EdgeQuotaSection({ quota, language, onSetExpiry }: { quota: EdgeQuota; language: Language; onSetExpiry?: (id: string, expiresAt: string | null) => void }) {
+  const now = useMinuteNow(quota.now);
+  const [editing, setEditing] = useState<{ id: string; title: string } | null>(null);
+  const order = (id: string) => { const index = quota.descriptors.findIndex((item) => item.id === id); return index === -1 ? quota.descriptors.length : index; };
+  const officials = [...quota.snapshots].sort((a, b) => order(a.provider) - order(b.provider));
+  const relays = shownRelays(quota.extras?.relays);
+  const accent = (id: string) => quota.descriptors.find((item) => item.id === id)?.accentHex;
+  const style = (hex: string | undefined) => (hex ? ({ "--provider-accent": hex } as CSSProperties) : undefined);
+  const edit = onSetExpiry && quota.extras ? (id: string, title: string) => setEditing({ id, title }) : undefined;
+  const name = (snapshot: ProviderSnapshot) => quota.descriptors.find((item) => item.id === snapshot.provider)?.displayName ?? snapshot.displayName;
+  if (officials.length === 0 && relays.length === 0) return null;
+  return (
+    <section className="ep-quota" aria-label={language === "en" ? "Quota" : "额度"}>
+      {officials.map((snapshot) => (
+        <div className={`eq-row${snapshot.status === "ok" ? "" : " eq-row--stale"}`} key={snapshot.provider} style={style(accent(snapshot.provider))}>
+          <span className="eq-head">
+            <i aria-hidden="true" />
+            <strong>{name(snapshot)}</strong>
+            {quota.extras ? <SubscriptionChip info={quota.extras.expiry[snapshot.provider]} now={now} language={language} onEdit={edit ? () => edit(snapshot.provider, name(snapshot)) : undefined} /> : null}
+          </span>
+          {isSnapshotDisplayable(snapshot, now) ? (
+            <>
+              <WindowLine kind="short" window={snapshot.shortWindow} now={now} language={language} />
+              <WindowLine kind="weekly" window={snapshot.weeklyWindow} now={now} language={language} />
+            </>
+          ) : (
+            // Kept as a row, not hidden: its subscription date must stay reachable.
+            <span className="eq-line" title={snapshot.message ?? undefined}><span>{snapshot.status === "signed_out" ? (language === "en" ? "Not signed in" : "官号未登录") : (language === "en" ? "Quota unavailable" : "暂时读不到额度")}</span></span>
+          )}
+        </div>
+      ))}
+      {relays.map((relay) => {
+        const daily = dailyQuota(relay.daily, now, language);
+        return (
+        <div className={`eq-row eq-row--relay${relay.status === "ok" ? "" : " eq-row--stale"}`} key={relay.id} style={style(accent(relay.id.replace(/-relay$/, "")))}>
+          <span className="eq-head">
+            <i aria-hidden="true" />
+            <strong>{relay.displayName}</strong>
+            {quota.extras ? <SubscriptionChip info={quota.extras.expiry[relay.id]} now={now} language={language} onEdit={edit ? () => edit(relay.id, relay.displayName) : undefined} /> : null}
+          </span>
+          {daily ? (
+            <span className="eq-line">
+              <span>{language === "en" ? `Today (cap ${daily.limit})` : `今日剩余（上限 ${daily.limit}）`}{daily.reset ? ` · ${daily.reset}` : ""}</span>
+              <b className={`eq-balance${daily.empty ? " eq-pct--critical" : ""}`}>{daily.amount}</b>
+            </span>
+          ) : (
+            <span className="eq-line">
+              <span>{language === "en" ? "Balance" : "余额"}</span>
+              <b className="eq-balance" title={relay.message ?? undefined}>{formatBalance(relay.balance)}</b>
+            </span>
+          )}
+        </div>
+        );
+      })}
+      {editing && quota.extras && onSetExpiry ? (
+        <ExpiryPicker
+          title={editing.title}
+          info={quota.extras.expiry[editing.id]}
+          now={now}
+          language={language}
+          onPick={(value) => { onSetExpiry(editing.id, value); setEditing(null); }}
+          onClose={() => setEditing(null)}
+        />
+      ) : null}
+    </section>
+  );
 }
 
 /**
@@ -33,7 +128,28 @@ export function EdgePanel({ preview }: Props) {
   const [awayBusy, setAwayBusy] = useState(false);
   const [resizing, setResizing] = useState(false);
   const drag = useRef<{ startX: number; startWidth: number; width: number; frame: number | null } | null>(null);
+  const [quota, setQuota] = useState<EdgeQuota>(preview?.quota ?? { snapshots: [], extras: null, descriptors: [] });
   const t = copy[language];
+
+  // Quota block: read the cache (never a new quota request) on open and every minute after;
+  // relays and expiry dates also arrive by event whenever Rust changes them.
+  useEffect(() => {
+    if (preview || !open) return;
+    let cancelled = false;
+    void fetchProviderDescriptors().then((descriptors) => { if (!cancelled) setQuota((current) => ({ ...current, descriptors })); }).catch(() => undefined);
+    void fetchQuotaExtras().then((extras) => { if (!cancelled) setQuota((current) => ({ ...current, extras })); }).catch(() => undefined);
+    const readSnapshots = () => void fetchCachedSnapshots().then((snapshots) => { if (!cancelled) setQuota((current) => ({ ...current, snapshots })); }).catch(() => undefined);
+    readSnapshots();
+    const timer = window.setInterval(readSnapshots, 60_000);
+    let cleanup: () => void = () => {};
+    void listenQuotaExtras((extras) => setQuota((current) => ({ ...current, extras }))).then((off) => { if (cancelled) off(); else cleanup = off; }).catch(() => undefined);
+    return () => { cancelled = true; window.clearInterval(timer); cleanup(); };
+  }, [open, preview]);
+
+  const saveExpiry = (id: string, expiresAt: string | null) => {
+    if (preview) return;
+    void setSubscriptionExpiry(id, expiresAt).then((extras) => setQuota((current) => ({ ...current, extras }))).catch((error: unknown) => setMessage(String(error)));
+  };
 
   useEffect(() => {
     if (preview) return;
@@ -168,6 +284,7 @@ export function EdgePanel({ preview }: Props) {
         </div>
         <p className="ep-away-note">{away === null ? " " : away ? t.awayOutNote : t.awayHomeNote}</p>
       </section>
+      <EdgeQuotaSection quota={quota} language={language} onSetExpiry={preview ? undefined : saveExpiry} />
       <header className="ep-header">
         <strong>{t.edgeHeader(sorted.length, waiting)}</strong>
         <span>{pinned ? t.edgeHintPinned : t.edgeHint(EDGE_SHORTCUT)}</span>

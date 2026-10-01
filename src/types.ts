@@ -109,3 +109,44 @@ export interface ClaudeWindowsReport {
 
 /** Result codes of `focus_terminal_tab`. */
 export type FocusTabResult = "ok" | "notfound" | "notrunning" | "denied" | "failed";
+
+/** Relay ("中转站") balance; see src-tauri/src/relay.rs. Relays have no 5h/weekly windows. */
+export interface RelayBalance {
+  remaining: number;
+  unit: string;
+}
+
+/** Daily spending cap of a relay plan: today's remaining, the cap, and the next reset (inferred). */
+export interface RelayDaily {
+  remaining: number;
+  limit: number;
+  unit: string;
+  resetsAt: string | null;
+}
+
+export interface RelaySnapshot {
+  id: string;
+  displayName: string;
+  plan: string | null;
+  balance: RelayBalance | null;
+  isActive: boolean | null;
+  daily?: RelayDaily | null;
+  /** Expiry the relay reported itself. */
+  expiresAt: string | null;
+  status: "ok" | "stale" | "unavailable" | "not_configured";
+  updatedAt: string;
+  message: string | null;
+}
+
+export type ExpirySource = "manual" | "auto";
+
+export interface ExpiryInfo {
+  expiresAt: string | null;
+  source: ExpirySource | null;
+}
+
+/** `get_quota_extras`: relays plus the resolved subscription expiry for every source id. */
+export interface QuotaExtras {
+  relays: RelaySnapshot[];
+  expiry: Record<string, ExpiryInfo>;
+}

@@ -9,19 +9,26 @@
 //! written. The file is replaced atomically (write `.tmp`, then rename) so a reader never sees a
 //! half-written document.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
+use crate::expiry;
 use crate::models::{ProviderSnapshot, ScopedWindow, UsageWindow};
+use crate::relay::{Balance, DailyQuota, RelaySnapshot};
 
 const INBOX_DIR: &str = "Library/Application Support/外出收件箱";
 const FILE_NAME: &str = "额度.json";
 const MAX_PLAN_CHARS: usize = 24;
 const MAX_LABEL_CHARS: usize = 40;
+/// v2 (2026-10-01): adds relays and `kind` / `balance` / `expiresAt` / `expirySource` per provider.
+/// These field names are a contract with the phone side; never rename them.
+pub const EXPORT_VERSION: u32 = 2;
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportWindow {
     pub used_percent: f64,
@@ -30,7 +37,7 @@ pub struct ExportWindow {
     pub window_seconds: u64,
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportScoped {
     pub label: String,
@@ -38,7 +45,7 @@ pub struct ExportScoped {
     pub resets_at: Option<String>,
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportProvider {
     pub id: String,
@@ -48,10 +55,28 @@ pub struct ExportProvider {
     pub fetched_at: String,
     pub short: Option<ExportWindow>,
     pub weekly: Option<ExportWindow>,
+    #[serde(default)]
     pub scoped: Vec<ExportScoped>,
+    /// `"official"` | `"relay"` (a v1 file has none: those were all official)
+    #[serde(default = "official_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub balance: Option<Balance>,
+    /// Relays with a daily spending cap only: today's remaining, the cap, and the next reset.
+    #[serde(default)]
+    pub daily: Option<DailyQuota>,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    /// `"manual"` | `"auto"` | `null`
+    #[serde(default)]
+    pub expiry_source: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+fn official_kind() -> String {
+    "official".into()
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportDoc {
     pub version: u32,
@@ -94,27 +119,116 @@ fn safe_plan(plan: &Option<String>) -> Option<String> {
 }
 
 /// Providers with no reading at all (signed out, never fetched) are left out: the phone has
-/// nothing to show for them and a row of dashes is noise.
-pub fn build_export(snapshots: &[ProviderSnapshot], updated_at: &str) -> ExportDoc {
-    let providers = snapshots
+/// nothing to show for them and a row of dashes is noise. Relays count as having a reading when
+/// they have a balance or an expiry. A relay's plan name can carry the account nickname, so relays
+/// export no plan.
+pub fn build_export(
+    snapshots: &[ProviderSnapshot],
+    relays: &[RelaySnapshot],
+    manual_expiry: &BTreeMap<String, String>,
+    updated_at: &str,
+) -> ExportDoc {
+    let officials = snapshots
         .iter()
         .filter(|item| item.short_window.is_some() || item.weekly_window.is_some())
-        .map(|item| ExportProvider {
-            id: item.provider.clone(),
-            name: item.display_name.clone(),
-            plan: safe_plan(&item.plan),
-            status: item.status.clone(),
-            fetched_at: item.updated_at.clone(),
-            short: item.short_window.as_ref().map(export_window),
-            weekly: item.weekly_window.as_ref().map(export_window),
-            scoped: item.scoped_windows.iter().map(export_scoped).collect(),
-        })
-        .collect();
+        .map(|item| {
+            let expiry = expiry::resolve(manual_expiry, &item.provider, None);
+            ExportProvider {
+                id: item.provider.clone(),
+                name: item.display_name.clone(),
+                plan: safe_plan(&item.plan),
+                status: item.status.clone(),
+                fetched_at: item.updated_at.clone(),
+                short: item.short_window.as_ref().map(export_window),
+                weekly: item.weekly_window.as_ref().map(export_window),
+                scoped: item.scoped_windows.iter().map(export_scoped).collect(),
+                kind: "official".into(),
+                balance: None,
+                daily: None,
+                expires_at: expiry.expires_at,
+                expiry_source: expiry.source.map(Into::into),
+            }
+        });
+    let relays = relays
+        .iter()
+        .filter(|item| item.balance.is_some() || item.expires_at.is_some())
+        .map(|item| {
+            let expiry = expiry::resolve(manual_expiry, &item.id, item.expires_at.as_deref());
+            ExportProvider {
+                id: item.id.clone(),
+                name: item.display_name.clone(),
+                plan: None,
+                status: item.status.clone(),
+                fetched_at: item.updated_at.clone(),
+                short: None,
+                weekly: None,
+                scoped: Vec::new(),
+                kind: "relay".into(),
+                daily: item.daily.as_ref().map(|daily| DailyQuota {
+                    remaining: (daily.remaining * 100.0).round() / 100.0,
+                    limit: (daily.limit * 100.0).round() / 100.0,
+                    unit: short_text(&daily.unit, 8),
+                    resets_at: daily.resets_at.clone(),
+                }),
+                balance: item.balance.as_ref().map(|balance| Balance {
+                    remaining: (balance.remaining * 100.0).round() / 100.0,
+                    unit: short_text(&balance.unit, 8),
+                }),
+                expires_at: expiry.expires_at,
+                expiry_source: expiry.source.map(Into::into),
+            }
+        });
     ExportDoc {
-        version: 1,
+        version: EXPORT_VERSION,
         updated_at: updated_at.into(),
-        providers,
+        providers: officials.chain(relays).collect(),
     }
+}
+
+/// A source that is still expected but produced no reading this time (the app just restarted
+/// while its API is failing, say) keeps the entry from the previous file, marked `stale`, instead
+/// of vanishing from the phone. `fetchedAt` stays the old one, so the phone can show its age.
+/// Expiry is re-resolved, since the manual date may have changed meanwhile. Order follows
+/// `expected`; entries nobody expects any more are dropped.
+pub fn carry_missing(
+    doc: &mut ExportDoc,
+    expected: &[String],
+    previous: Option<&ExportDoc>,
+    manual_expiry: &BTreeMap<String, String>,
+) {
+    let mut fresh = std::mem::take(&mut doc.providers);
+    let mut ordered = Vec::new();
+    for id in expected {
+        if let Some(index) = fresh.iter().position(|item| &item.id == id) {
+            ordered.push(fresh.remove(index));
+            continue;
+        }
+        let Some(mut old) = previous
+            .and_then(|doc| doc.providers.iter().find(|item| &item.id == id))
+            .cloned()
+        else {
+            continue;
+        };
+        old.status = "stale".into();
+        if old.kind == "official" {
+            let expiry = expiry::resolve(manual_expiry, id, None);
+            old.expires_at = expiry.expires_at;
+            old.expiry_source = expiry.source.map(Into::into);
+        } else if old.expiry_source.as_deref() != Some("auto") {
+            let expiry = expiry::resolve(manual_expiry, id, None);
+            old.expires_at = expiry.expires_at;
+            old.expiry_source = expiry.source.map(Into::into);
+        }
+        ordered.push(old);
+    }
+    ordered.extend(fresh);
+    doc.providers = ordered;
+}
+
+fn read_previous(dir: &Path) -> Option<ExportDoc> {
+    fs::read(dir.join(FILE_NAME))
+        .ok()
+        .and_then(|raw| serde_json::from_slice(&raw).ok())
 }
 
 /// Writes `doc` into `dir`, atomically. `Ok(false)` = inbox not installed, nothing written.
@@ -137,11 +251,31 @@ fn inbox_dir() -> Option<PathBuf> {
     dirs::home_dir().map(|home| home.join(INBOX_DIR))
 }
 
+static LAST_OFFICIAL: Mutex<Vec<ProviderSnapshot>> = Mutex::new(Vec::new());
+
 /// Called after every refresh round. Failures are swallowed: the menu bar must never care
 /// whether the phone mirror worked.
 pub fn mirror(snapshots: &[ProviderSnapshot]) {
+    if let Ok(mut last) = LAST_OFFICIAL.lock() {
+        *last = snapshots.to_vec();
+    }
+    remirror();
+}
+
+/// Rewrites the file from the last official round plus the current relays and expiry dates —
+/// after a relay refresh or an expiry edit, which do not start an official round.
+pub fn remirror() {
     let Some(dir) = inbox_dir() else { return };
-    let doc = build_export(snapshots, &chrono::Utc::now().to_rfc3339());
+    let officials = LAST_OFFICIAL.lock().map(|last| last.clone()).unwrap_or_default();
+    let relays = crate::relay::cached();
+    let manual = expiry::manual();
+    let mut doc = build_export(&officials, &relays, &manual, &chrono::Utc::now().to_rfc3339());
+    let expected: Vec<String> = officials
+        .iter()
+        .map(|item| item.provider.clone())
+        .chain(relays.iter().filter(|item| item.status != "not_configured").map(|item| item.id.clone()))
+        .collect();
+    carry_missing(&mut doc, &expected, read_previous(&dir).as_ref(), &manual);
     let _ = write_export_in(&dir, &doc);
 }
 
@@ -185,7 +319,7 @@ mod tests {
 
     #[test]
     fn exports_used_percent_and_resets() {
-        let doc = build_export(&[snapshot("claude", Some("max"), None)], "2026-09-30T01:00:05Z");
+        let doc = build_export(&[snapshot("claude", Some("max"), None)], &[], &BTreeMap::new(), "2026-09-30T01:00:05Z");
         let item = &doc.providers[0];
         let short = item.short.as_ref().unwrap();
         assert_eq!(short.remaining_percent, 12.3);
@@ -202,6 +336,8 @@ mod tests {
         let secret = "token sk-ant-SECRET for someone@example.com";
         let doc = build_export(
             &[snapshot("codex", Some("user@example.com"), Some(secret))],
+            &[],
+            &BTreeMap::new(),
             "2026-09-30T01:00:05Z",
         );
         let text = serde_json::to_string(&doc).unwrap();
@@ -214,7 +350,7 @@ mod tests {
     #[test]
     fn skips_providers_without_any_reading() {
         let empty = ProviderSnapshot::failure_for("kimi", "KIMI", "signed_out", "log in");
-        let doc = build_export(&[empty, snapshot("claude", None, None)], "t");
+        let doc = build_export(&[empty, snapshot("claude", None, None)], &[], &BTreeMap::new(), "t");
         assert_eq!(doc.providers.len(), 1);
         assert_eq!(doc.providers[0].id, "claude");
     }
@@ -222,13 +358,13 @@ mod tests {
     #[test]
     fn writes_atomically_and_only_into_an_existing_inbox() {
         let dir = scratch("write");
-        let doc = build_export(&[snapshot("claude", None, None)], "t1");
+        let doc = build_export(&[snapshot("claude", None, None)], &[], &BTreeMap::new(), "t1");
         assert_eq!(write_export_in(&dir, &doc), Ok(false));
         assert!(!dir.exists(), "never creates the inbox directory");
 
         fs::create_dir_all(&dir).unwrap();
         assert_eq!(write_export_in(&dir, &doc), Ok(true));
-        let doc2 = build_export(&[snapshot("codex", None, None)], "t2");
+        let doc2 = build_export(&[snapshot("codex", None, None)], &[], &BTreeMap::new(), "t2");
         assert_eq!(write_export_in(&dir, &doc2), Ok(true));
         let read: serde_json::Value =
             serde_json::from_slice(&fs::read(dir.join(FILE_NAME)).unwrap()).unwrap();
@@ -236,5 +372,96 @@ mod tests {
         assert_eq!(read["providers"][0]["id"], "codex");
         assert!(!dir.join(format!("{FILE_NAME}.tmp")).exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn relay(id: &str, remaining: Option<f64>, expires: Option<&str>) -> RelaySnapshot {
+        RelaySnapshot {
+            id: id.into(),
+            display_name: "Claude 中转站".into(),
+            plan: Some("nickname（一周20x）".into()),
+            balance: remaining.map(|remaining| Balance { remaining, unit: "USD".into() }),
+            is_active: Some(true),
+            daily: None,
+            expires_at: expires.map(Into::into),
+            status: "ok".into(),
+            updated_at: "2026-10-01T01:00:00Z".into(),
+            message: Some("secret https://relay.example".into()),
+        }
+    }
+
+    /// The phone side reads these exact keys (contract of 2026-10-01); renaming one breaks it.
+    #[test]
+    fn v2_contract_fields_for_officials_and_relays() {
+        let mut manual = BTreeMap::new();
+        manual.insert("claude".to_string(), "2026-10-24T23:59:59+08:00".to_string());
+        manual.insert("claude-relay".to_string(), "2026-12-01T00:00:00Z".to_string());
+        let doc = build_export(
+            &[snapshot("claude", Some("max"), None), snapshot("codex", None, None)],
+            &[
+                relay("claude-relay", Some(35.41714), Some("2026-10-08T00:51:55+08:00")),
+                relay("codex-relay", None, None),
+            ],
+            &manual,
+            "t",
+        );
+        let value = serde_json::to_value(&doc).unwrap();
+        assert_eq!(value["version"], 2);
+        let providers = value["providers"].as_array().unwrap();
+        assert_eq!(providers.len(), 3, "a relay with neither balance nor expiry is skipped");
+
+        let claude = &providers[0];
+        assert_eq!(claude["id"], "claude");
+        assert_eq!(claude["kind"], "official");
+        assert!(claude["balance"].is_null());
+        assert_eq!(claude["expiresAt"], "2026-10-24T23:59:59+08:00");
+        assert_eq!(claude["expirySource"], "manual");
+        let codex = &providers[1];
+        assert!(codex["expiresAt"].is_null());
+        assert!(codex["expirySource"].is_null());
+
+        let relay = &providers[2];
+        assert_eq!(relay["id"], "claude-relay");
+        assert_eq!(relay["kind"], "relay");
+        assert_eq!(relay["balance"]["remaining"], 35.42);
+        assert_eq!(relay["balance"]["unit"], "USD");
+        assert_eq!(relay["expiresAt"], "2026-10-08T00:51:55+08:00");
+        assert_eq!(relay["expirySource"], "auto");
+        assert!(relay["short"].is_null());
+        assert!(relay["weekly"].is_null());
+        assert!(relay["plan"].is_null());
+        let text = serde_json::to_string(&doc).unwrap();
+        assert!(!text.contains("nickname"));
+        assert!(!text.contains("secret"));
+        assert!(!text.contains("http"));
+    }
+
+    #[test]
+    fn an_official_without_a_new_reading_keeps_its_last_export_as_stale() {
+        let mut manual = BTreeMap::new();
+        let previous = build_export(&[snapshot("claude", Some("max"), None), snapshot("codex", None, None)], &[], &manual, "t0");
+        // Restarted app: Claude is rate limited, so this round has no reading for it at all.
+        let failed = ProviderSnapshot::failure_for("claude", "CLAUDE", "unavailable", "rate limited");
+        manual.insert("claude".to_string(), "2026-10-24T23:59:59+08:00".to_string());
+        let mut doc = build_export(&[snapshot("codex", None, None), failed.clone()], &[], &manual, "t1");
+        assert_eq!(doc.providers.len(), 1);
+        let expected = vec!["codex".to_string(), "claude".to_string(), "kimicode".to_string()];
+        carry_missing(&mut doc, &expected, Some(&previous), &manual);
+        let ids: Vec<&str> = doc.providers.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, ["codex", "claude"]);
+        let claude = &doc.providers[1];
+        assert_eq!(claude.status, "stale");
+        assert_eq!(claude.fetched_at, "2026-09-30T01:00:00Z");
+        assert_eq!(claude.short.as_ref().unwrap().used_percent, 87.7);
+        assert_eq!(claude.expiry_source.as_deref(), Some("manual"));
+        // A fresh reading always wins over the carried one.
+        assert_eq!(doc.providers[0].status, "ok");
+    }
+
+    #[test]
+    fn a_v1_file_still_reads_as_previous_data() {
+        let v1 = r#"{"version":1,"updatedAt":"t","providers":[{"id":"claude","name":"CLAUDE","plan":null,"status":"ok","fetchedAt":"f","short":null,"weekly":{"usedPercent":40.0,"remainingPercent":60.0,"resetsAt":null,"windowSeconds":604800},"scoped":[]}]}"#;
+        let doc: ExportDoc = serde_json::from_str(v1).unwrap();
+        assert_eq!(doc.providers[0].kind, "official");
+        assert!(doc.providers[0].balance.is_none());
     }
 }

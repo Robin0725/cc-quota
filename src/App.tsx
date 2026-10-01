@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { QuotaDetails, QuotaOrb, type ProviderDescriptorMap } from "./components/QuotaCard";
-import { BASE_PANEL_HEIGHT, fetchClaudeWindows, fetchMachineStatus, focusTerminalTab, listenPointerRegion, resizeCompactWidget, setHitRegions, setOrbBox, showOrbMenu, fetchProviderDescriptors, fetchSnapshots, getPreferences, getProviderFocusState, listenDesktopEvents, resizeExpandedWidget, setWidgetExpanded, startDragging, type WidgetPlacement } from "./lib/bridge";
+import { QuotaDetails, QuotaOrb, relaySectionHeight, type ProviderDescriptorMap } from "./components/QuotaCard";
+import { BASE_PANEL_HEIGHT, fetchClaudeWindows, fetchMachineStatus, focusTerminalTab, listenPointerRegion, resizeCompactWidget, setHitRegions, setOrbBox, showOrbMenu, fetchProviderDescriptors, fetchQuotaExtras, fetchSnapshots, listenQuotaExtras, setSubscriptionExpiry, getPreferences, getProviderFocusState, listenDesktopEvents, resizeExpandedWidget, setWidgetExpanded, startDragging, type WidgetPlacement } from "./lib/bridge";
 import { machineSectionHeight, mergeMachineStatus, orbBadge } from "./lib/machine";
 import { displayableSnapshots, needsFastRefresh } from "./lib/format";
 import { copy, normalizeLanguage } from "./lib/i18n";
@@ -10,7 +10,7 @@ import { ClaudeWindowsStrip } from "./components/ClaudeWindowsStrip";
 import { OrbBox } from "./components/OrbBox";
 import { collectHitRegions } from "./lib/hit-regions";
 import { compactWindowSize, focusMessage, orbBoxSize, readOrbSize, readStripSize, readWindowsMode, stripLayout, WINDOWS_POLL_MS, writeOrbSize, writeStripSize, writeWindowsMode, type OrbSize, type StripSize, type WindowsMode } from "./lib/windows";
-import type { ClaudeWindowsReport, MachineStatus, ProviderDescriptorDto, ProviderId, ProviderSnapshot, WidgetPreferences } from "./types";
+import type { ClaudeWindowsReport, MachineStatus, ProviderDescriptorDto, ProviderId, ProviderSnapshot, QuotaExtras, WidgetPreferences } from "./types";
 import type { CSSProperties } from "react";
 
 // "This Mac" polling: slow while only the badge is visible, faster while the panel is open.
@@ -41,6 +41,7 @@ export default function App() {
   const [expandedPlacement, setExpandedPlacement] = useState<WidgetPlacement>({ vertical: "below", horizontal: "right" });
   const expansionBusy = useRef(false);
   const [machine, setMachine] = useState<MachineStatus | null>(null);
+  const [extras, setExtras] = useState<QuotaExtras | null>(null);
   // The panel height the native window was last sized for; the layout renders with this so the
   // DOM never claims more room than the window has.
   const [appliedPanelHeight, setAppliedPanelHeight] = useState(BASE_PANEL_HEIGHT);
@@ -182,6 +183,21 @@ export default function App() {
       },
     }).then((value) => { if (cancelled) value(); else cleanup = value; }).catch(() => undefined);
     return () => { cancelled = true; cleanup(); };
+  }, []);
+
+  // Relays + subscription dates. Rust pushes an event whenever either changes; re-read on expand
+  // as a safety net for an event lost while the webview was suspended.
+  useEffect(() => {
+    let cancelled = false;
+    let cleanup: () => void = () => {};
+    void listenQuotaExtras(setExtras).then((off) => { if (cancelled) off(); else cleanup = off; }).catch(() => undefined);
+    return () => { cancelled = true; cleanup(); };
+  }, []);
+  useEffect(() => {
+    void fetchQuotaExtras().then(setExtras).catch(() => undefined);
+  }, [expanded]);
+  const saveExpiry = useCallback((id: string, expiresAt: string | null) => {
+    void setSubscriptionExpiry(id, expiresAt).then(setExtras).catch(() => undefined);
   }, []);
 
   const refreshMs = useMemo(() => {
@@ -347,7 +363,7 @@ export default function App() {
     return () => { cancelled = true; cleanup(); };
   }, []);
 
-  const panelHeight = BASE_PANEL_HEIGHT + machineSectionHeight(machine);
+  const panelHeight = BASE_PANEL_HEIGHT + machineSectionHeight(machine) + relaySectionHeight(extras);
   const panelHeightRef = useRef(panelHeight);
   panelHeightRef.current = panelHeight;
   const badge = useMemo(() => orbBadge(machine), [machine]);
@@ -421,6 +437,8 @@ export default function App() {
             language={language}
             descriptors={descriptorMap}
             machine={machine}
+            extras={extras}
+            onSetExpiry={saveExpiry}
             onDrag={() => startDragging()}
             onToggleExpanded={toggleExpanded}
           />
