@@ -40,8 +40,8 @@ pub struct RelaySource {
 }
 
 pub static SOURCES: &[RelaySource] = &[
-    RelaySource { id: "claude-relay", app_type: "claude", display_name: "Claude 中转站", current_key: "currentProviderClaude" },
-    RelaySource { id: "codex-relay", app_type: "codex", display_name: "Codex 中转站", current_key: "currentProviderCodex" },
+    RelaySource { id: "claude-relay", app_type: "claude", display_name: "Claude 中转", current_key: "currentProviderClaude" },
+    RelaySource { id: "codex-relay", app_type: "codex", display_name: "Codex 中转", current_key: "currentProviderCodex" },
 ];
 
 pub fn is_relay(id: &str) -> bool {

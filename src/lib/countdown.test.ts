@@ -64,7 +64,7 @@ describe("relays", () => {
   });
 
   it("hides relays CC Switch does not have", () => {
-    const base: RelaySnapshot = { id: "claude-relay", displayName: "Claude 中转站", plan: null, balance: null, isActive: null, expiresAt: null, status: "ok", updatedAt: "", message: null };
+    const base: RelaySnapshot = { id: "claude-relay", displayName: "Claude 中转", plan: null, balance: null, isActive: null, expiresAt: null, status: "ok", updatedAt: "", message: null };
     expect(shownRelays([base, { ...base, id: "codex-relay", status: "not_configured" }]).map((item) => item.id)).toEqual(["claude-relay"]);
     expect(shownRelays(undefined)).toEqual([]);
   });

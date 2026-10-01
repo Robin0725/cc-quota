@@ -377,7 +377,7 @@ mod tests {
     fn relay(id: &str, remaining: Option<f64>, expires: Option<&str>) -> RelaySnapshot {
         RelaySnapshot {
             id: id.into(),
-            display_name: "Claude 中转站".into(),
+            display_name: "Claude 中转".into(),
             plan: Some("nickname（一周20x）".into()),
             balance: remaining.map(|remaining| Balance { remaining, unit: "USD".into() }),
             is_active: Some(true),

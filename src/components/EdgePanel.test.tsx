@@ -79,7 +79,7 @@ describe("EdgePanel sidebar controls", () => {
     const quota = { snapshots: mockProviderSnapshots(), extras: mockQuotaExtras(fixed.getTime()), descriptors: mockProviderDescriptors(), now: fixed };
     const { container } = render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now, quota }} />);
     const rows = [...container.querySelectorAll(".eq-row")];
-    expect(rows.map((row) => row.querySelector("strong")?.textContent)).toEqual(["Codex", "Claude", "Kimi Code", "Claude 中转站", "Codex 中转站"]);
+    expect(rows.map((row) => row.querySelector("strong")?.textContent)).toEqual(["Codex", "Claude", "Kimi Code", "Claude 中转", "Codex 中转"]);
     const claudeLines = [...rows[1].querySelectorAll(".eq-line > span")].map((item) => item.textContent);
     expect(claudeLines[0]).toMatch(/^5h：1时5[23]分后（\d\d:\d\d）$/);
     expect(claudeLines[1]).toMatch(/^周：4天12时后（周.）$/);

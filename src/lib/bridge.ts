@@ -547,8 +547,8 @@ export async function listenDesktopEvents(handlers: {
 /** Browser stand-in for `get_quota_extras`: two relays, one with an expiry the relay reported. */
 export const mockQuotaExtras = (now = Date.now()): QuotaExtras => ({
   relays: [
-    { id: "claude-relay", displayName: "Claude 中转站", plan: null, balance: { remaining: 35.42, unit: "USD" }, daily: { remaining: 35.42, limit: 300, unit: "USD", resetsAt: new Date(now + 5 * 3_600_000).toISOString() }, isActive: true, expiresAt: new Date(now + 6.3 * 86_400_000).toISOString(), status: "ok", updatedAt: new Date(now).toISOString(), message: null },
-    { id: "codex-relay", displayName: "Codex 中转站", plan: null, balance: { remaining: 459.32, unit: "USD" }, isActive: true, expiresAt: new Date(now + 2.4 * 86_400_000).toISOString(), status: "ok", updatedAt: new Date(now).toISOString(), message: null },
+    { id: "claude-relay", displayName: "Claude 中转", plan: null, balance: { remaining: 35.42, unit: "USD" }, daily: { remaining: 35.42, limit: 300, unit: "USD", resetsAt: new Date(now + 5 * 3_600_000).toISOString() }, isActive: true, expiresAt: new Date(now + 6.3 * 86_400_000).toISOString(), status: "ok", updatedAt: new Date(now).toISOString(), message: null },
+    { id: "codex-relay", displayName: "Codex 中转", plan: null, balance: { remaining: 459.32, unit: "USD" }, isActive: true, expiresAt: new Date(now + 2.4 * 86_400_000).toISOString(), status: "ok", updatedAt: new Date(now).toISOString(), message: null },
   ],
   expiry: {
     claude: { expiresAt: new Date(now + 23.4 * 86_400_000).toISOString(), source: "manual" },
