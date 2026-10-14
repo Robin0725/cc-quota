@@ -41,8 +41,17 @@ impl DockState {
 
 /// The work area beside the sidebar.
 pub fn rest_area(work: Rect, sidebar: Rect, left: bool) -> Rect {
-    let (x, right) = if left { (sidebar.x + sidebar.width, work.x + work.width) } else { (work.x, sidebar.x) };
-    Rect { x, y: work.y, width: (right - x).max(1.0), height: work.height }
+    let (x, right) = if left {
+        (sidebar.x + sidebar.width, work.x + work.width)
+    } else {
+        (work.x, sidebar.x)
+    };
+    Rect {
+        x,
+        y: work.y,
+        width: (right - x).max(1.0),
+        height: work.height,
+    }
 }
 
 /// Which windows to place now: all of them when the layout changed, otherwise only the new ones.
@@ -50,7 +59,10 @@ fn to_place(state: &DockState, area: Rect, ids: &[u32]) -> Vec<u32> {
     if state.placed != Some(area) {
         return ids.to_vec();
     }
-    ids.iter().copied().filter(|id| !state.seen.contains(id)).collect()
+    ids.iter()
+        .copied()
+        .filter(|id| !state.seen.contains(id))
+        .collect()
 }
 
 /// One pass of the cursor loop while the sidebar is always shown. `display` is the bounds of the
@@ -69,7 +81,10 @@ pub fn tick(state: &mut DockState, area: Rect, display: Rect) {
                 return;
             }
         }
-    } else if state.polled_at.is_some_and(|at| now.duration_since(at) < POLL) {
+    } else if state
+        .polled_at
+        .is_some_and(|at| now.duration_since(at) < POLL)
+    {
         return;
     }
     state.polled_at = Some(now);
@@ -85,13 +100,23 @@ pub fn tick(state: &mut DockState, area: Rect, display: Rect) {
 }
 
 fn set_bounds(ids: &[u32], area: Rect) {
-    let list = ids.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+    let list = ids
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
     let (left, top) = (area.x.round() as i64, area.y.round() as i64);
-    let (right, bottom) = ((area.x + area.width).round() as i64, (area.y + area.height).round() as i64);
+    let (right, bottom) = (
+        (area.x + area.width).round() as i64,
+        (area.y + area.height).round() as i64,
+    );
     let script = format!(
         "tell application \"Terminal\"\n  repeat with i in {{{list}}}\n    try\n      set bounds of window id i to {{{left}, {top}, {right}, {bottom}}}\n    end try\n  end repeat\nend tell"
     );
-    let _ = std::process::Command::new("/usr/bin/osascript").arg("-e").arg(script).output();
+    let _ = std::process::Command::new("/usr/bin/osascript")
+        .arg("-e")
+        .arg(script)
+        .output();
 }
 
 /// On-screen Terminal windows (normal level) whose centre is on `display`, front to back.
@@ -115,25 +140,44 @@ fn terminal_windows(display: Rect) -> Vec<u32> {
     if raw.is_null() {
         return Vec::new();
     }
-    let list: CFArray<CFDictionary<CFString, CFType>> = unsafe { CFArray::wrap_under_create_rule(raw) };
+    let list: CFArray<CFDictionary<CFString, CFType>> =
+        unsafe { CFArray::wrap_under_create_rule(raw) };
     let key = CFString::from_static_string;
     let number = |dict: &CFDictionary<CFString, CFType>, name: &'static str| {
-        dict.find(key(name)).and_then(|value| value.downcast::<CFNumber>()).and_then(|value| value.to_f64())
+        dict.find(key(name))
+            .and_then(|value| value.downcast::<CFNumber>())
+            .and_then(|value| value.to_f64())
     };
     let mut ids = Vec::new();
     for dict in list.iter() {
-        let owner = dict.find(key("kCGWindowOwnerName")).and_then(|value| value.downcast::<CFString>()).map(|value| value.to_string());
+        let owner = dict
+            .find(key("kCGWindowOwnerName"))
+            .and_then(|value| value.downcast::<CFString>())
+            .map(|value| value.to_string());
         // The owner name is localised ("终端" on a Chinese system).
-        if !matches!(owner.as_deref(), Some("Terminal" | "终端")) || number(&dict, "kCGWindowLayer") != Some(0.0) {
+        if !matches!(owner.as_deref(), Some("Terminal" | "终端"))
+            || number(&dict, "kCGWindowLayer") != Some(0.0)
+        {
             continue;
         }
-        let Some(id) = number(&dict, "kCGWindowNumber") else { continue };
-        let Some(bounds) = dict.find(key("kCGWindowBounds")).and_then(|value| value.downcast::<CFDictionary>()) else { continue };
-        // SAFETY: the bounds dictionary maps CFString keys to CFNumber values.
-        let bounds: CFDictionary<CFString, CFType> = unsafe { CFDictionary::wrap_under_get_rule(bounds.as_concrete_TypeRef()) };
-        let (Some(x), Some(y), Some(w), Some(h)) =
-            (number(&bounds, "X"), number(&bounds, "Y"), number(&bounds, "Width"), number(&bounds, "Height"))
+        let Some(id) = number(&dict, "kCGWindowNumber") else {
+            continue;
+        };
+        let Some(bounds) = dict
+            .find(key("kCGWindowBounds"))
+            .and_then(|value| value.downcast::<CFDictionary>())
         else {
+            continue;
+        };
+        // SAFETY: the bounds dictionary maps CFString keys to CFNumber values.
+        let bounds: CFDictionary<CFString, CFType> =
+            unsafe { CFDictionary::wrap_under_get_rule(bounds.as_concrete_TypeRef()) };
+        let (Some(x), Some(y), Some(w), Some(h)) = (
+            number(&bounds, "X"),
+            number(&bounds, "Y"),
+            number(&bounds, "Width"),
+            number(&bounds, "Height"),
+        ) else {
             continue;
         };
         // Tiny helper windows (sheets, the inspector) are not terminals worth placing.
@@ -153,26 +197,76 @@ fn terminal_windows(_: Rect) -> Vec<u32> {
 mod tests {
     use super::*;
 
-    const WORK: Rect = Rect { x: 0.0, y: 30.0, width: 1920.0, height: 950.0 };
+    const WORK: Rect = Rect {
+        x: 0.0,
+        y: 30.0,
+        width: 1920.0,
+        height: 950.0,
+    };
 
     #[test]
     fn rest_is_beside_the_sidebar() {
-        let left = rest_area(WORK, Rect { x: 0.0, y: 30.0, width: 368.0, height: 950.0 }, true);
-        assert_eq!((left.x, left.y, left.width, left.height), (368.0, 30.0, 1552.0, 950.0));
-        let right = rest_area(WORK, Rect { x: 1600.0, y: 30.0, width: 320.0, height: 950.0 }, false);
+        let left = rest_area(
+            WORK,
+            Rect {
+                x: 0.0,
+                y: 30.0,
+                width: 368.0,
+                height: 950.0,
+            },
+            true,
+        );
+        assert_eq!(
+            (left.x, left.y, left.width, left.height),
+            (368.0, 30.0, 1552.0, 950.0)
+        );
+        let right = rest_area(
+            WORK,
+            Rect {
+                x: 1600.0,
+                y: 30.0,
+                width: 320.0,
+                height: 950.0,
+            },
+            false,
+        );
         assert_eq!((right.x, right.width), (0.0, 1600.0));
     }
 
     #[test]
     fn only_new_windows_unless_the_layout_changed() {
-        let area = Rect { x: 368.0, y: 30.0, width: 1552.0, height: 950.0 };
+        let area = Rect {
+            x: 368.0,
+            y: 30.0,
+            width: 1552.0,
+            height: 950.0,
+        };
         let mut state = DockState::new();
-        assert_eq!(to_place(&state, area, &[1, 2]), vec![1, 2], "first time: all");
+        assert_eq!(
+            to_place(&state, area, &[1, 2]),
+            vec![1, 2],
+            "first time: all"
+        );
         state.placed = Some(area);
         state.seen = [1, 2].into_iter().collect();
-        assert_eq!(to_place(&state, area, &[1, 2, 3]), vec![3], "a new window only");
-        assert!(to_place(&state, area, &[2]).is_empty(), "closing one moves nothing");
-        let wider = Rect { width: 1500.0, x: 420.0, ..area };
-        assert_eq!(to_place(&state, wider, &[1, 2]), vec![1, 2], "the layout changed: all again");
+        assert_eq!(
+            to_place(&state, area, &[1, 2, 3]),
+            vec![3],
+            "a new window only"
+        );
+        assert!(
+            to_place(&state, area, &[2]).is_empty(),
+            "closing one moves nothing"
+        );
+        let wider = Rect {
+            width: 1500.0,
+            x: 420.0,
+            ..area
+        };
+        assert_eq!(
+            to_place(&state, wider, &[1, 2]),
+            vec![1, 2],
+            "the layout changed: all again"
+        );
     }
 }

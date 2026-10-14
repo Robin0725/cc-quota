@@ -173,7 +173,8 @@ mod tests {
 
     #[test]
     fn edge_width_is_clamped() {
-        let value: WidgetPreferences = serde_json::from_str(r#"{"edgeWidth":9000,"edgePinned":true}"#).unwrap();
+        let value: WidgetPreferences =
+            serde_json::from_str(r#"{"edgeWidth":9000,"edgePinned":true}"#).unwrap();
         let value = value.normalized();
         assert!(value.edge_pinned);
         assert_eq!(value.edge_width, 520);

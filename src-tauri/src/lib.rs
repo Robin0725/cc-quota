@@ -1,12 +1,12 @@
+mod away;
 mod claude_windows;
 mod dock;
-mod away;
 mod edge;
 mod expiry;
 mod focus;
 mod hit_test;
-mod launch;
 mod inbox_quota;
+mod launch;
 mod machine;
 mod models;
 mod providers;
@@ -1497,7 +1497,9 @@ fn refresh_tray_icon_from_cache_deferred(app: &AppHandle) {
             Some(Image::new_owned(pixels, width, TRAY_ICON_HEIGHT)),
             false,
         );
-        trace_tray_click(&format!("icon refresh weekly={weekly_mode} result={result:?}"));
+        trace_tray_click(&format!(
+            "icon refresh weekly={weekly_mode} result={result:?}"
+        ));
     });
 }
 
@@ -1726,9 +1728,15 @@ fn quota_extras() -> QuotaExtras {
             .iter()
             .find(|item| item.id == source.id)
             .and_then(|item| item.expires_at.as_deref());
-        map.insert(source.id.to_string(), expiry::resolve(&manual, source.id, auto));
+        map.insert(
+            source.id.to_string(),
+            expiry::resolve(&manual, source.id, auto),
+        );
     }
-    QuotaExtras { relays, expiry: map }
+    QuotaExtras {
+        relays,
+        expiry: map,
+    }
 }
 
 fn emit_quota_extras(app: &AppHandle) {
@@ -1751,7 +1759,11 @@ async fn get_quota_extras(app: AppHandle) -> Result<QuotaExtras, String> {
 }
 
 #[tauri::command]
-fn set_subscription_expiry(app: AppHandle, id: String, expires_at: Option<String>) -> Result<QuotaExtras, String> {
+fn set_subscription_expiry(
+    app: AppHandle,
+    id: String,
+    expires_at: Option<String>,
+) -> Result<QuotaExtras, String> {
     if !providers::is_known(&id) && !relay::is_relay(&id) {
         return Err("unknown source".into());
     }
@@ -1928,7 +1940,11 @@ fn get_edge_settings(state: State<'_, AppState>) -> Result<EdgeSettings, String>
 
 /// Slide (`pinned` false), Pinned on top, or Window (`pinned` + `windowed`).
 #[tauri::command]
-fn set_edge_mode(pinned: bool, windowed: bool, state: State<'_, AppState>) -> Result<EdgeSettings, String> {
+fn set_edge_mode(
+    pinned: bool,
+    windowed: bool,
+    state: State<'_, AppState>,
+) -> Result<EdgeSettings, String> {
     let windowed = pinned && windowed;
     edge::set_mode(pinned, windowed);
     update_edge_preferences(&state, |value| {
@@ -1938,7 +1954,11 @@ fn set_edge_mode(pinned: bool, windowed: bool, state: State<'_, AppState>) -> Re
 }
 
 #[tauri::command]
-fn set_edge_font(app: AppHandle, percent: u32, state: State<'_, AppState>) -> Result<EdgeSettings, String> {
+fn set_edge_font(
+    app: AppHandle,
+    percent: u32,
+    state: State<'_, AppState>,
+) -> Result<EdgeSettings, String> {
     let settings = update_edge_preferences(&state, |value| value.edge_font = percent)?;
     edge::apply_font(&app, settings.font);
     Ok(settings)
@@ -1946,7 +1966,11 @@ fn set_edge_font(app: AppHandle, percent: u32, state: State<'_, AppState>) -> Re
 
 /// Live while dragging (`persist: false`), stored on release.
 #[tauri::command]
-fn set_edge_width(width: f64, persist: bool, state: State<'_, AppState>) -> Result<EdgeSettings, String> {
+fn set_edge_width(
+    width: f64,
+    persist: bool,
+    state: State<'_, AppState>,
+) -> Result<EdgeSettings, String> {
     let width = edge::set_width(width);
     if persist {
         update_edge_preferences(&state, |value| value.edge_width = width)
@@ -2028,7 +2052,11 @@ fn handle_tray_menu(app: &AppHandle, id: &str) {
         }),
         "pin_edge" => {
             let state = app.state::<AppState>();
-            let pinned = state.preferences.lock().map(|value| !value.edge_pinned).unwrap_or(true);
+            let pinned = state
+                .preferences
+                .lock()
+                .map(|value| !value.edge_pinned)
+                .unwrap_or(true);
             edge::set_mode(pinned, false);
             if let Ok(settings) = update_edge_preferences(&state, |value| {
                 value.edge_pinned = pinned;
@@ -2147,7 +2175,12 @@ fn setup_tray(app: &tauri::App, language: &str) -> tauri::Result<()> {
         .tooltip(tooltip)
         .on_menu_event(|app, event| handle_tray_menu(app, event.id.as_ref()))
         .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click { button, button_state, .. } = &event {
+            if let TrayIconEvent::Click {
+                button,
+                button_state,
+                ..
+            } = &event
+            {
                 trace_tray_click(&format!("click {button:?} {button_state:?}"));
             }
             if let TrayIconEvent::Click {
@@ -2263,7 +2296,12 @@ pub fn run() {
             // Subscribe before the widget's first poll, so early CLI activity is not missed.
             providers::activity::start();
             let _ = apply_lock(app.handle(), preferences.locked);
-            edge::init(preferences.edge_pinned, preferences.edge_windowed, preferences.edge_width, preferences.edge_left);
+            edge::init(
+                preferences.edge_pinned,
+                preferences.edge_windowed,
+                preferences.edge_width,
+                preferences.edge_left,
+            );
             if let Err(error) = edge::create_window(app) {
                 eprintln!("edge panel unavailable: {error}");
             } else {

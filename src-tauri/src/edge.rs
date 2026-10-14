@@ -97,7 +97,11 @@ pub fn edge_display(displays: &[Display], x: f64, y: f64) -> Option<(Display, bo
 }
 
 pub fn display_at(displays: &[Display], x: f64, y: f64) -> Option<Display> {
-    displays.iter().copied().find(|display| display.bounds.contains(x, y)).or_else(|| displays.first().copied())
+    displays
+        .iter()
+        .copied()
+        .find(|display| display.bounds.contains(x, y))
+        .or_else(|| displays.first().copied())
 }
 
 pub fn clamp_width(width: f64) -> u32 {
@@ -110,8 +114,17 @@ pub fn clamp_width(width: f64) -> u32 {
 /// Full height of the work area, flush with its left or right side; never wider than the work area.
 pub fn sidebar_rect(work: Rect, width: f64, left: bool) -> Rect {
     let width = width.min(work.width).max(1.0);
-    let x = if left { work.x } else { work.x + work.width - width };
-    Rect { x, y: work.y, width, height: work.height }
+    let x = if left {
+        work.x
+    } else {
+        work.x + work.width - width
+    };
+    Rect {
+        x,
+        y: work.y,
+        width,
+        height: work.height,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -158,7 +171,10 @@ impl EdgeState {
 }
 
 fn refresh_displays(app: &AppHandle, state: &mut EdgeState) {
-    if state.displays_at.is_some_and(|at| at.elapsed() < MONITOR_REFRESH) {
+    if state
+        .displays_at
+        .is_some_and(|at| at.elapsed() < MONITOR_REFRESH)
+    {
         return;
     }
     state.displays_at = Some(Instant::now());
@@ -181,7 +197,11 @@ fn refresh_displays(app: &AppHandle, state: &mut EdgeState) {
                     height: area.size.height as f64 / scale,
                 };
                 // A zero work area (never seen, but cheap to guard) falls back to the bounds.
-                let work = if work.width >= 100.0 && work.height >= 100.0 { work } else { bounds };
+                let work = if work.width >= 100.0 && work.height >= 100.0 {
+                    work
+                } else {
+                    bounds
+                };
                 Display { bounds, work }
             })
             .collect();
@@ -190,7 +210,11 @@ fn refresh_displays(app: &AppHandle, state: &mut EdgeState) {
 
 fn target_rect(state: &EdgeState) -> Option<Rect> {
     let display = display_at(&state.displays, state.anchor.0, state.anchor.1)?;
-    Some(sidebar_rect(display.work, PANEL_WIDTH.load(Ordering::SeqCst) as f64, is_left()))
+    Some(sidebar_rect(
+        display.work,
+        PANEL_WIDTH.load(Ordering::SeqCst) as f64,
+        is_left(),
+    ))
 }
 
 fn apply_rect(app: &AppHandle, rect: Rect) {
@@ -217,7 +241,9 @@ fn apply_rect(app: &AppHandle, rect: Rect) {
 static ORB_HIDDEN: AtomicBool = AtomicBool::new(false);
 
 fn hide_orb(app: &AppHandle) {
-    let Some(orb) = app.get_webview_window("widget") else { return };
+    let Some(orb) = app.get_webview_window("widget") else {
+        return;
+    };
     if orb.is_visible().unwrap_or(false) && orb.hide().is_ok() {
         ORB_HIDDEN.store(true, Ordering::SeqCst);
     }
@@ -237,13 +263,17 @@ pub fn forget_hidden_orb() {
 }
 
 fn show(app: &AppHandle, state: &mut EdgeState, how: Opened, cursor: (f64, f64), left: bool) {
-    let Some(window) = app.get_webview_window(EDGE_LABEL) else { return };
+    let Some(window) = app.get_webview_window(EDGE_LABEL) else {
+        return;
+    };
     if LEFT.swap(left, Ordering::SeqCst) != left {
         crate::remember_edge_side(app, left);
     }
     let _ = app.emit_to(EDGE_LABEL, "edge-side", left);
     state.anchor = cursor;
-    let Some(rect) = target_rect(state) else { return };
+    let Some(rect) = target_rect(state) else {
+        return;
+    };
     apply_rect(app, rect);
     // The window was built non-focusable: ordering it front never makes it key, so the user's
     // typing stays where it was.
@@ -300,7 +330,9 @@ pub fn tick(app: &AppHandle, state: &mut EdgeState, cursor: Option<(f64, f64)>, 
             // Unpinning from the panel's own button: the cursor is inside, so it now hides as soon
             // as the cursor leaves, like a hover-opened panel.
             state.open = Some(Opened::Hover);
-            state.entered = state.rect.is_some_and(|rect| rect.contains(cursor.0, cursor.1));
+            state.entered = state
+                .rect
+                .is_some_and(|rect| rect.contains(cursor.0, cursor.1));
             state.outside_since = None;
             set_escape_hotkey(app, true);
         }
@@ -341,13 +373,22 @@ pub fn tick(app: &AppHandle, state: &mut EdgeState, cursor: Option<(f64, f64)>, 
         }
         if how == Opened::Pinned {
             // Always shown: Terminal windows fill the rest of the display (see dock.rs).
-            if let (Some(rect), Some(display)) = (state.rect, display_at(&state.displays, state.anchor.0, state.anchor.1)) {
-                crate::dock::tick(&mut state.dock, crate::dock::rest_area(display.work, rect, is_left()), display.bounds);
+            if let (Some(rect), Some(display)) = (
+                state.rect,
+                display_at(&state.displays, state.anchor.0, state.anchor.1),
+            ) {
+                crate::dock::tick(
+                    &mut state.dock,
+                    crate::dock::rest_area(display.work, rect, is_left()),
+                    display.bounds,
+                );
             }
             return;
         }
         state.dock.reset();
-        let inside = state.rect.is_some_and(|rect| rect.contains(cursor.0, cursor.1));
+        let inside = state
+            .rect
+            .is_some_and(|rect| rect.contains(cursor.0, cursor.1));
         if inside {
             state.entered = true;
             state.outside_since = None;
@@ -422,13 +463,23 @@ pub fn edge_panel_close() {
 fn apply_level(app: &AppHandle, pinned: bool, windowed: bool) {
     #[cfg(target_os = "macos")]
     {
-        let Some(window) = app.get_webview_window(EDGE_LABEL) else { return };
+        let Some(window) = app.get_webview_window(EDGE_LABEL) else {
+            return;
+        };
         let _ = app.run_on_main_thread(move || {
-            let Ok(ns_window) = window.ns_window() else { return };
+            let Ok(ns_window) = window.ns_window() else {
+                return;
+            };
             if ns_window.is_null() {
                 return;
             }
-            let level = if windowed { LEVEL_NORMAL } else if pinned { LEVEL_PINNED } else { LEVEL_FLOATING };
+            let level = if windowed {
+                LEVEL_NORMAL
+            } else if pinned {
+                LEVEL_PINNED
+            } else {
+                LEVEL_FLOATING
+            };
             // SAFETY: `ns_window` is this window's live NSWindow, messaged on the main thread.
             unsafe {
                 let object = &*(ns_window as *mut objc2::runtime::AnyObject);
@@ -452,9 +503,13 @@ pub fn edge_bring_front(app: AppHandle) {
     }
     #[cfg(target_os = "macos")]
     {
-        let Some(window) = app.get_webview_window(EDGE_LABEL) else { return };
+        let Some(window) = app.get_webview_window(EDGE_LABEL) else {
+            return;
+        };
         let _ = app.run_on_main_thread(move || {
-            let Ok(ns_window) = window.ns_window() else { return };
+            let Ok(ns_window) = window.ns_window() else {
+                return;
+            };
             if ns_window.is_null() {
                 return;
             }
@@ -471,21 +526,25 @@ pub fn edge_bring_front(app: AppHandle) {
 
 /// Builds the hidden panel window. Called once from `setup`.
 pub fn create_window(app: &tauri::App) -> tauri::Result<()> {
-    let window = tauri::WebviewWindowBuilder::new(app, EDGE_LABEL, tauri::WebviewUrl::App("index.html".into()))
-        .title("CC Quota Windows")
-        .inner_size(EDGE_DEFAULT_WIDTH as f64, 600.0)
-        .decorations(false)
-        .transparent(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .shadow(false)
-        .resizable(false)
-        .focusable(false)
-        .focused(false)
-        .visible(false)
-        .accept_first_mouse(true)
-        .visible_on_all_workspaces(true)
-        .build()?;
+    let window = tauri::WebviewWindowBuilder::new(
+        app,
+        EDGE_LABEL,
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .title("CC Quota Windows")
+    .inner_size(EDGE_DEFAULT_WIDTH as f64, 600.0)
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .shadow(false)
+    .resizable(false)
+    .focusable(false)
+    .focused(false)
+    .visible(false)
+    .accept_first_mouse(true)
+    .visible_on_all_workspaces(true)
+    .build()?;
     let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
     // Said explicitly, AppKit hit-tests the whole frame; left unset, clicks on the see-through panel
     // background fall to whatever is below (10-14: the wallpaper → macOS "reveal desktop").
@@ -495,7 +554,9 @@ pub fn create_window(app: &tauri::App) -> tauri::Result<()> {
         // Also show beside full-screen apps (NSWindowCollectionBehaviorFullScreenAuxiliary).
         let handle = window.clone();
         let _ = app.run_on_main_thread(move || {
-            let Ok(ns_window) = handle.ns_window() else { return };
+            let Ok(ns_window) = handle.ns_window() else {
+                return;
+            };
             if ns_window.is_null() {
                 return;
             }
@@ -503,7 +564,8 @@ pub fn create_window(app: &tauri::App) -> tauri::Result<()> {
             unsafe {
                 let object = &*(ns_window as *mut objc2::runtime::AnyObject);
                 let current: usize = objc2::msg_send![object, collectionBehavior];
-                let _: () = objc2::msg_send![object, setCollectionBehavior: current | (1usize << 8)];
+                let _: () =
+                    objc2::msg_send![object, setCollectionBehavior: current | (1usize << 8)];
             }
         });
     }
@@ -580,7 +642,11 @@ mod carbon {
 }
 
 #[cfg(target_os = "macos")]
-extern "C" fn hotkey_handler(_: *mut std::ffi::c_void, event: *mut std::ffi::c_void, _: *mut std::ffi::c_void) -> i32 {
+extern "C" fn hotkey_handler(
+    _: *mut std::ffi::c_void,
+    event: *mut std::ffi::c_void,
+    _: *mut std::ffi::c_void,
+) -> i32 {
     let mut id = carbon::EventHotKeyID::default();
     // SAFETY: `id` is a properly sized, writable EventHotKeyID; the event comes from Carbon.
     let status = unsafe {
@@ -608,19 +674,33 @@ extern "C" fn hotkey_handler(_: *mut std::ffi::c_void, event: *mut std::ffi::c_v
 /// Returns false when the combination is taken by another app.
 #[cfg(target_os = "macos")]
 pub fn install_hotkeys() -> bool {
-    let spec = carbon::EventTypeSpec { event_class: carbon::EVENT_CLASS_KEYBOARD, event_kind: carbon::EVENT_HOTKEY_PRESSED };
+    let spec = carbon::EventTypeSpec {
+        event_class: carbon::EVENT_CLASS_KEYBOARD,
+        event_kind: carbon::EVENT_HOTKEY_PRESSED,
+    };
     let mut handler_ref = std::ptr::null_mut();
     let mut hotkey_ref = std::ptr::null_mut();
     // SAFETY: plain Carbon calls with valid pointers; the handler is a 'static extern fn.
     unsafe {
         let target = carbon::GetApplicationEventTarget();
-        if carbon::InstallEventHandler(target, hotkey_handler, 1, &spec, std::ptr::null_mut(), &mut handler_ref) != 0 {
+        if carbon::InstallEventHandler(
+            target,
+            hotkey_handler,
+            1,
+            &spec,
+            std::ptr::null_mut(),
+            &mut handler_ref,
+        ) != 0
+        {
             return false;
         }
         carbon::RegisterEventHotKey(
             SHORTCUT_KEY,
             SHORTCUT_MODIFIERS,
-            carbon::EventHotKeyID { signature: carbon::SIGNATURE, id: HOTKEY_TOGGLE },
+            carbon::EventHotKeyID {
+                signature: carbon::SIGNATURE,
+                id: HOTKEY_TOGGLE,
+            },
             target,
             0,
             &mut hotkey_ref,
@@ -646,7 +726,10 @@ fn set_escape_hotkey(app: &AppHandle, on: bool) {
                     let status = carbon::RegisterEventHotKey(
                         ESCAPE_KEY,
                         0,
-                        carbon::EventHotKeyID { signature: carbon::SIGNATURE, id: HOTKEY_ESCAPE },
+                        carbon::EventHotKeyID {
+                            signature: carbon::SIGNATURE,
+                            id: HOTKEY_ESCAPE,
+                        },
                         carbon::GetApplicationEventTarget(),
                         0,
                         &mut hotkey_ref,
@@ -669,36 +752,95 @@ fn set_escape_hotkey(app: &AppHandle, on: bool) {
 mod tests {
     use super::*;
 
-    const MAIN_BOUNDS: Rect = Rect { x: 0.0, y: 0.0, width: 1728.0, height: 1117.0 };
+    const MAIN_BOUNDS: Rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 1728.0,
+        height: 1117.0,
+    };
     /// Menu bar 33 pt, Dock at the bottom 60 pt.
-    const MAIN_WORK: Rect = Rect { x: 0.0, y: 33.0, width: 1728.0, height: 1024.0 };
-    const MAIN: Display = Display { bounds: MAIN_BOUNDS, work: MAIN_WORK };
-    const RIGHT_BOUNDS: Rect = Rect { x: 1728.0, y: -200.0, width: 2560.0, height: 1440.0 };
-    const RIGHT: Display = Display { bounds: RIGHT_BOUNDS, work: Rect { x: 1728.0, y: -175.0, width: 2560.0, height: 1415.0 } };
+    const MAIN_WORK: Rect = Rect {
+        x: 0.0,
+        y: 33.0,
+        width: 1728.0,
+        height: 1024.0,
+    };
+    const MAIN: Display = Display {
+        bounds: MAIN_BOUNDS,
+        work: MAIN_WORK,
+    };
+    const RIGHT_BOUNDS: Rect = Rect {
+        x: 1728.0,
+        y: -200.0,
+        width: 2560.0,
+        height: 1440.0,
+    };
+    const RIGHT: Display = Display {
+        bounds: RIGHT_BOUNDS,
+        work: Rect {
+            x: 1728.0,
+            y: -175.0,
+            width: 2560.0,
+            height: 1415.0,
+        },
+    };
 
     #[test]
     fn edge_detection_per_display() {
         assert_eq!(edge_display(&[MAIN], 1727.9, 500.0), Some((MAIN, false)));
         assert_eq!(edge_display(&[MAIN], 1720.0, 500.0), None);
-        assert_eq!(edge_display(&[MAIN], 0.5, 500.0), Some((MAIN, true)), "left edge too");
+        assert_eq!(
+            edge_display(&[MAIN], 0.5, 500.0),
+            Some((MAIN, true)),
+            "left edge too"
+        );
         assert_eq!(edge_display(&[MAIN], 8.0, 500.0), None);
-        assert_eq!(edge_display(&[MAIN, RIGHT], 4287.5, 0.0), Some((RIGHT, false)));
-        assert_eq!(edge_display(&[MAIN, RIGHT], 4287.5, 1300.0), None, "below that display");
+        assert_eq!(
+            edge_display(&[MAIN, RIGHT], 4287.5, 0.0),
+            Some((RIGHT, false))
+        );
+        assert_eq!(
+            edge_display(&[MAIN, RIGHT], 4287.5, 1300.0),
+            None,
+            "below that display"
+        );
     }
 
     #[test]
     fn sidebar_spans_the_work_area_flush_right() {
         let rect = sidebar_rect(MAIN_WORK, 320.0, false);
         assert_eq!(rect.x + rect.width, 1728.0);
-        assert_eq!((rect.y, rect.height), (33.0, 1024.0), "below the menu bar, above the Dock");
-        assert!(rect.contains(1727.0, 500.0), "the resting cursor is inside the panel");
+        assert_eq!(
+            (rect.y, rect.height),
+            (33.0, 1024.0),
+            "below the menu bar, above the Dock"
+        );
+        assert!(
+            rect.contains(1727.0, 500.0),
+            "the resting cursor is inside the panel"
+        );
         let other = sidebar_rect(RIGHT.work, 520.0, false);
-        assert_eq!((other.x, other.y, other.width, other.height), (4288.0 - 520.0, -175.0, 520.0, 1415.0));
-        let tiny = sidebar_rect(Rect { x: 0.0, y: 0.0, width: 200.0, height: 300.0 }, 320.0, false);
+        assert_eq!(
+            (other.x, other.y, other.width, other.height),
+            (4288.0 - 520.0, -175.0, 520.0, 1415.0)
+        );
+        let tiny = sidebar_rect(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 200.0,
+                height: 300.0,
+            },
+            320.0,
+            false,
+        );
         assert_eq!(tiny.width, 200.0, "never wider than the display");
         let left = sidebar_rect(MAIN_WORK, 320.0, true);
         assert_eq!((left.x, left.width), (MAIN_WORK.x, 320.0), "flush left");
-        assert!(left.contains(0.5, 500.0), "the resting cursor is inside the left panel");
+        assert!(
+            left.contains(0.5, 500.0),
+            "the resting cursor is inside the left panel"
+        );
     }
 
     #[test]

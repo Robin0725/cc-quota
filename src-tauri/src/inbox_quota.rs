@@ -210,11 +210,7 @@ pub fn carry_missing(
             continue;
         };
         old.status = "stale".into();
-        if old.kind == "official" {
-            let expiry = expiry::resolve(manual_expiry, id, None);
-            old.expires_at = expiry.expires_at;
-            old.expiry_source = expiry.source.map(Into::into);
-        } else if old.expiry_source.as_deref() != Some("auto") {
+        if old.kind == "official" || old.expiry_source.as_deref() != Some("auto") {
             let expiry = expiry::resolve(manual_expiry, id, None);
             old.expires_at = expiry.expires_at;
             old.expiry_source = expiry.source.map(Into::into);
@@ -253,13 +249,21 @@ fn inbox_dir() -> Option<PathBuf> {
 
 /// Mirrors `relayIsDead` in `src/lib/countdown.ts`: a relay with no number at all, marked inactive,
 /// past its subscription date, or pay-as-you-go (no daily cap) at zero balance is hidden.
-pub fn relay_alive(item: &RelaySnapshot, manual: &BTreeMap<String, String>, now: chrono::DateTime<chrono::Utc>) -> bool {
+pub fn relay_alive(
+    item: &RelaySnapshot,
+    manual: &BTreeMap<String, String>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
     let expiry = expiry::resolve(manual, &item.id, item.expires_at.as_deref());
     let expired = expiry
         .expires_at
         .and_then(|value| chrono::DateTime::parse_from_rfc3339(&value).ok())
         .is_some_and(|end| end <= now);
-    let broke = item.daily.is_none() && item.balance.as_ref().is_some_and(|balance| balance.remaining <= 0.0);
+    let broke = item.daily.is_none()
+        && item
+            .balance
+            .as_ref()
+            .is_some_and(|balance| balance.remaining <= 0.0);
     let blank = item.daily.is_none() && item.balance.is_none();
     !expired && !broke && !blank && item.is_active != Some(false)
 }
@@ -271,7 +275,11 @@ fn exported_relay_alive(item: &ExportProvider, now: chrono::DateTime<chrono::Utc
         .as_deref()
         .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
         .is_some_and(|end| end <= now);
-    let broke = item.daily.is_none() && item.balance.as_ref().is_some_and(|balance| balance.remaining <= 0.0);
+    let broke = item.daily.is_none()
+        && item
+            .balance
+            .as_ref()
+            .is_some_and(|balance| balance.remaining <= 0.0);
     !expired && !broke
 }
 
@@ -290,7 +298,10 @@ pub fn mirror(snapshots: &[ProviderSnapshot]) {
 /// after a relay refresh or an expiry edit, which do not start an official round.
 pub fn remirror() {
     let Some(dir) = inbox_dir() else { return };
-    let officials = LAST_OFFICIAL.lock().map(|last| last.clone()).unwrap_or_default();
+    let officials = LAST_OFFICIAL
+        .lock()
+        .map(|last| last.clone())
+        .unwrap_or_default();
     let manual = expiry::manual();
     let now = chrono::Utc::now();
     // Dead relays are neither exported nor expected, so `carry_missing` drops their old entry too.
@@ -298,16 +309,27 @@ pub fn remirror() {
         .into_iter()
         .filter(|item| relay_alive(item, &manual, now))
         .collect();
-    let mut doc = build_export(&officials, &relays, &manual, &chrono::Utc::now().to_rfc3339());
+    let mut doc = build_export(
+        &officials,
+        &relays,
+        &manual,
+        &chrono::Utc::now().to_rfc3339(),
+    );
     let expected: Vec<String> = officials
         .iter()
         .map(|item| item.provider.clone())
-        .chain(relays.iter().filter(|item| item.status != "not_configured").map(|item| item.id.clone()))
+        .chain(
+            relays
+                .iter()
+                .filter(|item| item.status != "not_configured")
+                .map(|item| item.id.clone()),
+        )
         .collect();
     carry_missing(&mut doc, &expected, read_previous(&dir).as_ref(), &manual);
     // A relay that can no longer be read (subscription gone) is carried over from the old file
     // with its old date and balance: judge that old entry by the same rule, so it drops out too.
-    doc.providers.retain(|item| item.kind != "relay" || exported_relay_alive(item, now));
+    doc.providers
+        .retain(|item| item.kind != "relay" || exported_relay_alive(item, now));
     let _ = write_export_in(&dir, &doc);
 }
 
@@ -344,14 +366,20 @@ mod tests {
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("cc-inbox-quota-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("cc-inbox-quota-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
     }
 
     #[test]
     fn exports_used_percent_and_resets() {
-        let doc = build_export(&[snapshot("claude", Some("max"), None)], &[], &BTreeMap::new(), "2026-09-30T01:00:05Z");
+        let doc = build_export(
+            &[snapshot("claude", Some("max"), None)],
+            &[],
+            &BTreeMap::new(),
+            "2026-09-30T01:00:05Z",
+        );
         let item = &doc.providers[0];
         let short = item.short.as_ref().unwrap();
         assert_eq!(short.remaining_percent, 12.3);
@@ -382,7 +410,12 @@ mod tests {
     #[test]
     fn skips_providers_without_any_reading() {
         let empty = ProviderSnapshot::failure_for("kimi", "KIMI", "signed_out", "log in");
-        let doc = build_export(&[empty, snapshot("claude", None, None)], &[], &BTreeMap::new(), "t");
+        let doc = build_export(
+            &[empty, snapshot("claude", None, None)],
+            &[],
+            &BTreeMap::new(),
+            "t",
+        );
         assert_eq!(doc.providers.len(), 1);
         assert_eq!(doc.providers[0].id, "claude");
     }
@@ -390,13 +423,23 @@ mod tests {
     #[test]
     fn writes_atomically_and_only_into_an_existing_inbox() {
         let dir = scratch("write");
-        let doc = build_export(&[snapshot("claude", None, None)], &[], &BTreeMap::new(), "t1");
+        let doc = build_export(
+            &[snapshot("claude", None, None)],
+            &[],
+            &BTreeMap::new(),
+            "t1",
+        );
         assert_eq!(write_export_in(&dir, &doc), Ok(false));
         assert!(!dir.exists(), "never creates the inbox directory");
 
         fs::create_dir_all(&dir).unwrap();
         assert_eq!(write_export_in(&dir, &doc), Ok(true));
-        let doc2 = build_export(&[snapshot("codex", None, None)], &[], &BTreeMap::new(), "t2");
+        let doc2 = build_export(
+            &[snapshot("codex", None, None)],
+            &[],
+            &BTreeMap::new(),
+            "t2",
+        );
         assert_eq!(write_export_in(&dir, &doc2), Ok(true));
         let read: serde_json::Value =
             serde_json::from_slice(&fs::read(dir.join(FILE_NAME)).unwrap()).unwrap();
@@ -411,7 +454,10 @@ mod tests {
             id: id.into(),
             display_name: "Claude 中转".into(),
             plan: Some("nickname（一周20x）".into()),
-            balance: remaining.map(|remaining| Balance { remaining, unit: "USD".into() }),
+            balance: remaining.map(|remaining| Balance {
+                remaining,
+                unit: "USD".into(),
+            }),
             is_active: Some(true),
             daily: None,
             expires_at: expires.map(Into::into),
@@ -424,18 +470,48 @@ mod tests {
     /// The phone side reads these exact keys (contract of 2026-10-01); renaming one breaks it.
     #[test]
     fn dead_relays_are_not_alive() {
-        let now = chrono::DateTime::parse_from_rfc3339("2026-10-14T12:00:00Z").unwrap().with_timezone(&chrono::Utc);
+        let now = chrono::DateTime::parse_from_rfc3339("2026-10-14T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
         let none = BTreeMap::new();
-        assert!(relay_alive(&relay("a", Some(5.0), Some("2026-12-01T00:00:00Z")), &none, now));
-        assert!(!relay_alive(&relay("a", Some(5.0), Some("2026-10-08T00:51:55+08:00")), &none, now), "expired");
-        assert!(!relay_alive(&relay("a", Some(0.0), None), &none, now), "no daily cap and nothing left");
+        assert!(relay_alive(
+            &relay("a", Some(5.0), Some("2026-12-01T00:00:00Z")),
+            &none,
+            now
+        ));
+        assert!(
+            !relay_alive(
+                &relay("a", Some(5.0), Some("2026-10-08T00:51:55+08:00")),
+                &none,
+                now
+            ),
+            "expired"
+        );
+        assert!(
+            !relay_alive(&relay("a", Some(0.0), None), &none, now),
+            "no daily cap and nothing left"
+        );
         let mut capped = relay("a", Some(0.0), None);
-        capped.daily = Some(DailyQuota { remaining: 0.0, limit: 300.0, unit: "USD".into(), resets_at: None });
-        assert!(relay_alive(&capped, &none, now), "a daily cap refills tomorrow");
+        capped.daily = Some(DailyQuota {
+            remaining: 0.0,
+            limit: 300.0,
+            unit: "USD".into(),
+            resets_at: None,
+        });
+        assert!(
+            relay_alive(&capped, &none, now),
+            "a daily cap refills tomorrow"
+        );
         let mut manual = BTreeMap::new();
         manual.insert("a".to_string(), "2026-10-01T00:00:00Z".to_string());
-        assert!(!relay_alive(&relay("a", Some(5.0), None), &manual, now), "manual date passed");
-        assert!(!relay_alive(&relay("a", None, None), &none, now), "no number at all");
+        assert!(
+            !relay_alive(&relay("a", Some(5.0), None), &manual, now),
+            "manual date passed"
+        );
+        assert!(
+            !relay_alive(&relay("a", None, None), &none, now),
+            "no number at all"
+        );
         let mut inactive = relay("a", Some(5.0), None);
         inactive.is_active = Some(false);
         assert!(!relay_alive(&inactive, &none, now), "relay says inactive");
@@ -443,21 +519,49 @@ mod tests {
 
     #[test]
     fn a_carried_over_dead_relay_is_dropped() {
-        let now = chrono::DateTime::parse_from_rfc3339("2026-10-14T12:00:00Z").unwrap().with_timezone(&chrono::Utc);
-        let doc = build_export(&[], &[relay("claude-relay", Some(0.0), Some("2026-10-08T00:51:55+08:00")), relay("codex-relay", Some(9.0), Some("2026-12-01T00:00:00Z"))], &BTreeMap::new(), "t");
-        let alive: Vec<_> = doc.providers.iter().filter(|item| exported_relay_alive(item, now)).map(|item| item.id.as_str()).collect();
+        let now = chrono::DateTime::parse_from_rfc3339("2026-10-14T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let doc = build_export(
+            &[],
+            &[
+                relay("claude-relay", Some(0.0), Some("2026-10-08T00:51:55+08:00")),
+                relay("codex-relay", Some(9.0), Some("2026-12-01T00:00:00Z")),
+            ],
+            &BTreeMap::new(),
+            "t",
+        );
+        let alive: Vec<_> = doc
+            .providers
+            .iter()
+            .filter(|item| exported_relay_alive(item, now))
+            .map(|item| item.id.as_str())
+            .collect();
         assert_eq!(alive, ["codex-relay"]);
     }
 
     #[test]
     fn v2_contract_fields_for_officials_and_relays() {
         let mut manual = BTreeMap::new();
-        manual.insert("claude".to_string(), "2026-10-24T23:59:59+08:00".to_string());
-        manual.insert("claude-relay".to_string(), "2026-12-01T00:00:00Z".to_string());
+        manual.insert(
+            "claude".to_string(),
+            "2026-10-24T23:59:59+08:00".to_string(),
+        );
+        manual.insert(
+            "claude-relay".to_string(),
+            "2026-12-01T00:00:00Z".to_string(),
+        );
         let doc = build_export(
-            &[snapshot("claude", Some("max"), None), snapshot("codex", None, None)],
             &[
-                relay("claude-relay", Some(35.41714), Some("2026-10-08T00:51:55+08:00")),
+                snapshot("claude", Some("max"), None),
+                snapshot("codex", None, None),
+            ],
+            &[
+                relay(
+                    "claude-relay",
+                    Some(35.41714),
+                    Some("2026-10-08T00:51:55+08:00"),
+                ),
                 relay("codex-relay", None, None),
             ],
             &manual,
@@ -466,7 +570,11 @@ mod tests {
         let value = serde_json::to_value(&doc).unwrap();
         assert_eq!(value["version"], 2);
         let providers = value["providers"].as_array().unwrap();
-        assert_eq!(providers.len(), 3, "a relay with neither balance nor expiry is skipped");
+        assert_eq!(
+            providers.len(),
+            3,
+            "a relay with neither balance nor expiry is skipped"
+        );
 
         let claude = &providers[0];
         assert_eq!(claude["id"], "claude");
@@ -497,13 +605,34 @@ mod tests {
     #[test]
     fn an_official_without_a_new_reading_keeps_its_last_export_as_stale() {
         let mut manual = BTreeMap::new();
-        let previous = build_export(&[snapshot("claude", Some("max"), None), snapshot("codex", None, None)], &[], &manual, "t0");
+        let previous = build_export(
+            &[
+                snapshot("claude", Some("max"), None),
+                snapshot("codex", None, None),
+            ],
+            &[],
+            &manual,
+            "t0",
+        );
         // Restarted app: Claude is rate limited, so this round has no reading for it at all.
-        let failed = ProviderSnapshot::failure_for("claude", "CLAUDE", "unavailable", "rate limited");
-        manual.insert("claude".to_string(), "2026-10-24T23:59:59+08:00".to_string());
-        let mut doc = build_export(&[snapshot("codex", None, None), failed.clone()], &[], &manual, "t1");
+        let failed =
+            ProviderSnapshot::failure_for("claude", "CLAUDE", "unavailable", "rate limited");
+        manual.insert(
+            "claude".to_string(),
+            "2026-10-24T23:59:59+08:00".to_string(),
+        );
+        let mut doc = build_export(
+            &[snapshot("codex", None, None), failed.clone()],
+            &[],
+            &manual,
+            "t1",
+        );
         assert_eq!(doc.providers.len(), 1);
-        let expected = vec!["codex".to_string(), "claude".to_string(), "kimicode".to_string()];
+        let expected = vec![
+            "codex".to_string(),
+            "claude".to_string(),
+            "kimicode".to_string(),
+        ];
         carry_missing(&mut doc, &expected, Some(&previous), &manual);
         let ids: Vec<&str> = doc.providers.iter().map(|item| item.id.as_str()).collect();
         assert_eq!(ids, ["codex", "claude"]);

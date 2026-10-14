@@ -43,7 +43,12 @@ fn list_path() -> Option<std::path::PathBuf> {
 /// Projects with a usable folder (an older list without `dir` yields nothing).
 pub fn parse(text: &str) -> Vec<LaunchProject> {
     serde_json::from_str::<LineList>(text)
-        .map(|list| list.projects.into_iter().filter(|project| !project.dir.is_empty()).collect())
+        .map(|list| {
+            list.projects
+                .into_iter()
+                .filter(|project| !project.dir.is_empty())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -52,8 +57,16 @@ fn shell_quote(text: &str) -> String {
 }
 
 /// The command typed into the new window; `line` empty = just chat in the project folder.
-pub fn command(projects: &[LaunchProject], project: &str, line: &str, codex: bool) -> Result<String, String> {
-    let found = projects.iter().find(|item| item.id == project).ok_or("不认这个项目")?;
+pub fn command(
+    projects: &[LaunchProject],
+    project: &str,
+    line: &str,
+    codex: bool,
+) -> Result<String, String> {
+    let found = projects
+        .iter()
+        .find(|item| item.id == project)
+        .ok_or("不认这个项目")?;
     let line = line.trim();
     if !line.is_empty() && !found.lines.iter().any(|item| item.name == line) {
         return Err("不认这条线（线名单还没更新？）".into());
@@ -61,10 +74,20 @@ pub fn command(projects: &[LaunchProject], project: &str, line: &str, codex: boo
     let dir = shell_quote(&found.dir);
     if found.menu {
         let tool = if codex { " --codex" } else { "" };
-        Ok(format!("cd {dir} && python3 tools/窗口菜单.py --直开 {}{tool}", shell_quote(if line.is_empty() { "0" } else { line })))
+        Ok(format!(
+            "cd {dir} && python3 tools/窗口菜单.py --直开 {}{tool}",
+            shell_quote(if line.is_empty() { "0" } else { line })
+        ))
     } else if line.is_empty() {
         // No window menu yet: chat only; Codex on 6.1 Sol by the house rule.
-        Ok(format!("cd {dir} && {}", if codex { "codex -m gpt-6.1-sol" } else { "claude" }))
+        Ok(format!(
+            "cd {dir} && {}",
+            if codex {
+                "codex -m gpt-6.1-sol"
+            } else {
+                "claude"
+            }
+        ))
     } else {
         Err("这个项目还没分线，先开「只聊天」".into())
     }
@@ -72,13 +95,18 @@ pub fn command(projects: &[LaunchProject], project: &str, line: &str, codex: boo
 
 #[tauri::command]
 pub fn launch_projects() -> Vec<LaunchProject> {
-    list_path().and_then(|path| std::fs::read_to_string(path).ok()).map(|text| parse(&text)).unwrap_or_default()
+    list_path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|text| parse(&text))
+        .unwrap_or_default()
 }
 
 /// Opens the window; the dock layout (dock.rs) then moves it beside the sidebar.
 #[tauri::command]
 pub async fn launch_window(project: String, line: String, codex: bool) -> Result<(), String> {
-    let text = list_path().and_then(|path| std::fs::read_to_string(path).ok()).ok_or("还没有线名单（开一次任意 Claude 窗口就会生成）")?;
+    let text = list_path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .ok_or("还没有线名单（开一次任意 Claude 窗口就会生成）")?;
     let command = command(&parse(&text), &project, &line, codex)?;
     let script = "on run argv\n  tell application \"Terminal\"\n    do script (item 1 of argv)\n    activate\n  end tell\nend run";
     let output = tokio::process::Command::new("/usr/bin/osascript")
@@ -89,10 +117,14 @@ pub async fn launch_window(project: String, line: String, codex: bool) -> Result
     if output.status.success() {
         Ok(())
     } else {
-        Err(match crate::claude_windows::classify_osascript_error(&String::from_utf8_lossy(&output.stderr)) {
-            "denied" => "没授权控制「终端」：系统设置 → 隐私与安全性 → 自动化里打开".into(),
-            _ => "终端没打开新窗口".into(),
-        })
+        Err(
+            match crate::claude_windows::classify_osascript_error(&String::from_utf8_lossy(
+                &output.stderr,
+            )) {
+                "denied" => "没授权控制「终端」：系统设置 → 隐私与安全性 → 自动化里打开".into(),
+                _ => "终端没打开新窗口".into(),
+            },
+        )
     }
 }
 
@@ -109,18 +141,40 @@ mod tests {
     fn reads_the_line_list() {
         let projects = parse(LIST);
         assert_eq!(projects.len(), 2, "a project without a folder is left out");
-        assert_eq!(projects[0].lines[1], LaunchLine { name: "皮影".into(), paused: true, color: String::new() });
+        assert_eq!(
+            projects[0].lines[1],
+            LaunchLine {
+                name: "皮影".into(),
+                paused: true,
+                color: String::new()
+            }
+        );
         assert!(parse("not json").is_empty());
     }
 
     #[test]
     fn builds_the_same_commands_as_the_phone() {
         let projects = parse(LIST);
-        assert_eq!(command(&projects, "不渡", "灵龟庄园", false).unwrap(), "cd '/Users/x/Documents/不渡' && python3 tools/窗口菜单.py --直开 '灵龟庄园'");
-        assert_eq!(command(&projects, "不渡", "", true).unwrap(), "cd '/Users/x/Documents/不渡' && python3 tools/窗口菜单.py --直开 '0' --codex");
-        assert_eq!(command(&projects, "九幽夜巡", "", true).unwrap(), "cd '/Users/x/Documents/放置 立项' && codex -m gpt-6.1-sol");
-        assert!(command(&projects, "九幽夜巡", "战斗", false).is_err(), "no lines without a window menu");
-        assert!(command(&projects, "不渡", "'; rm -rf ~; '", false).is_err(), "only listed lines");
+        assert_eq!(
+            command(&projects, "不渡", "灵龟庄园", false).unwrap(),
+            "cd '/Users/x/Documents/不渡' && python3 tools/窗口菜单.py --直开 '灵龟庄园'"
+        );
+        assert_eq!(
+            command(&projects, "不渡", "", true).unwrap(),
+            "cd '/Users/x/Documents/不渡' && python3 tools/窗口菜单.py --直开 '0' --codex"
+        );
+        assert_eq!(
+            command(&projects, "九幽夜巡", "", true).unwrap(),
+            "cd '/Users/x/Documents/放置 立项' && codex -m gpt-6.1-sol"
+        );
+        assert!(
+            command(&projects, "九幽夜巡", "战斗", false).is_err(),
+            "no lines without a window menu"
+        );
+        assert!(
+            command(&projects, "不渡", "'; rm -rf ~; '", false).is_err(),
+            "only listed lines"
+        );
         assert!(command(&projects, "别的", "", false).is_err());
     }
 }

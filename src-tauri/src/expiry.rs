@@ -48,7 +48,8 @@ pub fn set_in(path: &Path, id: &str, value: Option<&str>) -> Result<(), String> 
     let mut map = load_from(path);
     match value.map(str::trim).filter(|value| !value.is_empty()) {
         Some(value) => {
-            let parsed = DateTime::parse_from_rfc3339(value).map_err(|_| "日期格式不对".to_string())?;
+            let parsed =
+                DateTime::parse_from_rfc3339(value).map_err(|_| "日期格式不对".to_string())?;
             map.insert(id.to_string(), parsed.to_rfc3339());
         }
         None => {
@@ -65,18 +66,29 @@ pub fn set_in(path: &Path, id: &str, value: Option<&str>) -> Result<(), String> 
 }
 
 pub fn set(id: &str, value: Option<&str>) -> Result<(), String> {
-    let path = PATH.get().ok_or_else(|| "expiry store not ready".to_string())?;
+    let path = PATH
+        .get()
+        .ok_or_else(|| "expiry store not ready".to_string())?;
     set_in(path, id, value)
 }
 
 /// The relay's own date wins; otherwise the manual one; otherwise nothing.
 pub fn resolve(manual: &BTreeMap<String, String>, id: &str, auto: Option<&str>) -> ExpiryInfo {
     if let Some(auto) = auto {
-        return ExpiryInfo { expires_at: Some(auto.to_string()), source: Some("auto") };
+        return ExpiryInfo {
+            expires_at: Some(auto.to_string()),
+            source: Some("auto"),
+        };
     }
     match manual.get(id) {
-        Some(value) => ExpiryInfo { expires_at: Some(value.clone()), source: Some("manual") },
-        None => ExpiryInfo { expires_at: None, source: None },
+        Some(value) => ExpiryInfo {
+            expires_at: Some(value.clone()),
+            source: Some("manual"),
+        },
+        None => ExpiryInfo {
+            expires_at: None,
+            source: None,
+        },
     }
 }
 
@@ -96,7 +108,10 @@ mod tests {
         set_in(&path, "claude", Some("2026-10-24T23:59:59+08:00")).unwrap();
         set_in(&path, "codex-relay", Some("2026-11-01T15:59:59Z")).unwrap();
         let map = load_from(&path);
-        assert_eq!(map.get("claude").map(String::as_str), Some("2026-10-24T23:59:59+08:00"));
+        assert_eq!(
+            map.get("claude").map(String::as_str),
+            Some("2026-10-24T23:59:59+08:00")
+        );
         assert_eq!(map.len(), 2);
         set_in(&path, "claude", None).unwrap();
         assert!(!load_from(&path).contains_key("claude"));
@@ -107,13 +122,28 @@ mod tests {
     #[test]
     fn the_relays_own_date_wins_and_is_marked_auto() {
         let mut map = BTreeMap::new();
-        map.insert("claude-relay".to_string(), "2026-12-01T00:00:00Z".to_string());
+        map.insert(
+            "claude-relay".to_string(),
+            "2026-12-01T00:00:00Z".to_string(),
+        );
         map.insert("claude".to_string(), "2026-10-24T00:00:00Z".to_string());
         let auto = resolve(&map, "claude-relay", Some("2026-10-08T00:51:55+08:00"));
         assert_eq!(auto.source, Some("auto"));
-        assert_eq!(auto.expires_at.as_deref(), Some("2026-10-08T00:51:55+08:00"));
+        assert_eq!(
+            auto.expires_at.as_deref(),
+            Some("2026-10-08T00:51:55+08:00")
+        );
         assert_eq!(resolve(&map, "claude-relay", None).source, Some("manual"));
-        assert_eq!(resolve(&map, "claude", None).expires_at.as_deref(), Some("2026-10-24T00:00:00Z"));
-        assert_eq!(resolve(&map, "codex", None), ExpiryInfo { expires_at: None, source: None });
+        assert_eq!(
+            resolve(&map, "claude", None).expires_at.as_deref(),
+            Some("2026-10-24T00:00:00Z")
+        );
+        assert_eq!(
+            resolve(&map, "codex", None),
+            ExpiryInfo {
+                expires_at: None,
+                source: None
+            }
+        );
     }
 }

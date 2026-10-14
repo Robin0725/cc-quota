@@ -99,7 +99,10 @@ pub fn parse_memory_used_percent(output: &str) -> Option<u8> {
 /// name and mount point may contain spaces, so the numbers are located by shape rather than by
 /// column index.
 pub fn parse_df(output: &str) -> Option<DiskUsage> {
-    let row = output.lines().skip(1).find(|line| !line.trim().is_empty())?;
+    let row = output
+        .lines()
+        .skip(1)
+        .find(|line| !line.trim().is_empty())?;
     let tokens: Vec<&str> = row.split_whitespace().collect();
     for index in 0..tokens.len().saturating_sub(3) {
         let (Ok(total), Ok(_used), Ok(available)) = (
@@ -219,7 +222,8 @@ fn flag_position(args_lower: &str, flag: &str) -> Option<usize> {
         let start = from + found;
         let end = start + flag.len();
         let before_ok = start == 0 || args_lower[..start].ends_with(char::is_whitespace);
-        let after_ok = end == args_lower.len() || args_lower[end..].starts_with(char::is_whitespace);
+        let after_ok =
+            end == args_lower.len() || args_lower[end..].starts_with(char::is_whitespace);
         if before_ok && after_ok {
             return Some(end);
         }
@@ -263,7 +267,10 @@ mod tests {
         let output = "Filesystem   1024-blocks      Used Available Capacity  Mounted on\n/dev/disk3s5   482797652 383978896  70017332    85%    /System/Volumes/Data\n";
         assert_eq!(
             parse_df(output),
-            Some(DiskUsage { free_bytes: 70017332 * 1024, total_bytes: 482797652 * 1024 })
+            Some(DiskUsage {
+                free_bytes: 70017332 * 1024,
+                total_bytes: 482797652 * 1024
+            })
         );
         assert_eq!(parse_df("Filesystem\n"), None);
     }
@@ -302,7 +309,9 @@ mod tests {
         let batch_only = format!("89 1000 03:00 {UNITY} -batchmode -projectPath /tmp/Proj");
         assert_eq!(parse_ps_line(&batch_only).unwrap().kind, "script");
 
-        let editor = format!("90 1000 1-00:00:01 {UNITY} -projectpath /Users/robin/Documents/不渡 -useHub -hubIPC");
+        let editor = format!(
+            "90 1000 1-00:00:01 {UNITY} -projectpath /Users/robin/Documents/不渡 -useHub -hubIPC"
+        );
         let item = parse_ps_line(&editor).unwrap();
         assert_eq!(item.kind, "editor");
         assert_eq!(item.method, None);
@@ -313,10 +322,16 @@ mod tests {
     fn helpers_and_non_unity_processes_are_excluded() {
         let worker = format!("91 1000 03:00 {UNITY} -adb2 -batchMode -noUpm -name AssetImportWorker0 -projectPath /Users/robin/Documents/不渡");
         assert!(parse_ps_line(&worker).is_none());
-        assert!(parse_ps_line("92 1000 03:00 /Applications/Unity Hub.app/Contents/MacOS/Unity Hub").is_none());
+        assert!(parse_ps_line(
+            "92 1000 03:00 /Applications/Unity Hub.app/Contents/MacOS/Unity Hub"
+        )
+        .is_none());
         assert!(parse_ps_line("93 1000 03:00 /Applications/Unity/Hub/Editor/6000.3.19f1/Unity.app/Contents/Frameworks/UnityLicensingClient_V1.app/Contents/MacOS/Unity.Licensing.Client").is_none());
         assert!(parse_ps_line("94 1000 03:00 dotnet exec /Applications/Unity/Unity-6000.3.19f1/Unity.app/Contents/Resources/Scripting/DotNetSdkRoslyn/VBCSCompiler.dll").is_none());
-        assert!(parse_ps_line("95 1000 03:00 /Applications/Unity.app/Contents/MacOS/UnityShaderCompiler").is_none());
+        assert!(parse_ps_line(
+            "95 1000 03:00 /Applications/Unity.app/Contents/MacOS/UnityShaderCompiler"
+        )
+        .is_none());
         assert!(parse_ps_line("").is_none());
     }
 

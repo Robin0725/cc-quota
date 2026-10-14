@@ -40,8 +40,18 @@ pub struct RelaySource {
 }
 
 pub static SOURCES: &[RelaySource] = &[
-    RelaySource { id: "claude-relay", app_type: "claude", display_name: "Claude 中转", current_key: "currentProviderClaude" },
-    RelaySource { id: "codex-relay", app_type: "codex", display_name: "Codex 中转", current_key: "currentProviderCodex" },
+    RelaySource {
+        id: "claude-relay",
+        app_type: "claude",
+        display_name: "Claude 中转",
+        current_key: "currentProviderClaude",
+    },
+    RelaySource {
+        id: "codex-relay",
+        app_type: "codex",
+        display_name: "Codex 中转",
+        current_key: "currentProviderCodex",
+    },
 ];
 
 pub fn is_relay(id: &str) -> bool {
@@ -160,7 +170,10 @@ fn current_ids(settings: &Path) -> Value {
 fn has_usage_script(row: &Row) -> bool {
     serde_json::from_str::<Value>(&row.meta)
         .ok()
-        .is_some_and(|meta| meta.get("usage_script").is_some_and(|script| !script.is_null()))
+        .is_some_and(|meta| {
+            meta.get("usage_script")
+                .is_some_and(|script| !script.is_null())
+        })
 }
 
 fn looks_like_sub2api(row: &Row) -> bool {
@@ -235,12 +248,17 @@ fn connection_for(row: &Row) -> Option<Connection> {
             let env = config.get("env")?;
             (
                 text(env.get("ANTHROPIC_BASE_URL"))?,
-                text(env.get("ANTHROPIC_AUTH_TOKEN")).or_else(|| text(env.get("ANTHROPIC_API_KEY")))?,
+                text(env.get("ANTHROPIC_AUTH_TOKEN"))
+                    .or_else(|| text(env.get("ANTHROPIC_API_KEY")))?,
             )
         }
         "codex" => (
             codex_base_url(config.get("config")?.as_str()?)?,
-            text(config.get("auth").and_then(|auth| auth.get("OPENAI_API_KEY")))?,
+            text(
+                config
+                    .get("auth")
+                    .and_then(|auth| auth.get("OPENAI_API_KEY")),
+            )?,
         ),
         _ => return None,
     };
@@ -275,7 +293,9 @@ fn number(value: Option<&Value>) -> Option<f64> {
 
 fn normalize_time(value: Option<&Value>) -> Option<String> {
     let text = value?.as_str()?.trim();
-    DateTime::parse_from_rfc3339(text).ok().map(|time| time.to_rfc3339())
+    DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|time| time.to_rfc3339())
 }
 
 /// The `usage_script` extractor, plus the expiry Sub2API reports under `subscription`.
@@ -310,7 +330,14 @@ fn parse_usage(response: &Value) -> ParsedUsage {
         .filter(|plan| !plan.is_empty())
         .map(|plan| plan.chars().take(32).collect());
     let daily = parse_daily(subscription, &unit, Utc::now());
-    ParsedUsage { remaining, unit, is_active, expires_at, plan, daily }
+    ParsedUsage {
+        remaining,
+        unit,
+        is_active,
+        expires_at,
+        plan,
+        daily,
+    }
 }
 
 fn parse_daily(subscription: Option<&Value>, unit: &str, now: DateTime<Utc>) -> Option<DailyQuota> {
@@ -319,12 +346,19 @@ fn parse_daily(subscription: Option<&Value>, unit: &str, now: DateTime<Utc>) -> 
     let used = number(subscription.get("daily_usage_usd")).unwrap_or(0.0);
     let offset = ["expires_at", "weekly_window_start"]
         .iter()
-        .find_map(|key| subscription.get(*key)?.as_str().and_then(|text| DateTime::parse_from_rfc3339(text.trim()).ok()))
+        .find_map(|key| {
+            subscription
+                .get(*key)?
+                .as_str()
+                .and_then(|text| DateTime::parse_from_rfc3339(text.trim()).ok())
+        })
         .map(|time| *time.offset());
     let resets_at = offset.and_then(|offset| {
         let local = now.with_timezone(&offset);
         let next = local.date_naive().succ_opt()?.and_hms_opt(0, 0, 0)?;
-        next.and_local_timezone(offset).single().map(|time| time.to_rfc3339())
+        next.and_local_timezone(offset)
+            .single()
+            .map(|time| time.to_rfc3339())
     });
     Some(DailyQuota {
         remaining: (limit - used).max(0.0),
@@ -334,7 +368,11 @@ fn parse_daily(subscription: Option<&Value>, unit: &str, now: DateTime<Utc>) -> 
     })
 }
 
-async fn fetch_one(client: &reqwest::Client, source: &RelaySource, connection: Connection) -> RelaySnapshot {
+async fn fetch_one(
+    client: &reqwest::Client,
+    source: &RelaySource,
+    connection: Connection,
+) -> RelaySnapshot {
     let response = client
         .get(usage_url(&connection.base_url))
         .bearer_auth(&connection.api_key)
@@ -344,23 +382,38 @@ async fn fetch_one(client: &reqwest::Client, source: &RelaySource, connection: C
         Ok(response) => response,
         // reqwest errors can quote the URL; keep only the kind.
         Err(error) => {
-            let kind = if error.is_timeout() { "timed out" } else { "network error" };
+            let kind = if error.is_timeout() {
+                "timed out"
+            } else {
+                "network error"
+            };
             return RelaySnapshot::failure(source, "unavailable", &format!("Relay request {kind}"));
         }
     };
     let status = response.status();
     if !status.is_success() {
-        return RelaySnapshot::failure(source, "unavailable", &format!("Relay answered HTTP {}", status.as_u16()));
+        return RelaySnapshot::failure(
+            source,
+            "unavailable",
+            &format!("Relay answered HTTP {}", status.as_u16()),
+        );
     }
     let Ok(body) = response.json::<Value>().await else {
-        return RelaySnapshot::failure(source, "unavailable", "Relay answered with unreadable data");
+        return RelaySnapshot::failure(
+            source,
+            "unavailable",
+            "Relay answered with unreadable data",
+        );
     };
     let parsed = parse_usage(&body);
     RelaySnapshot {
         id: source.id.into(),
         display_name: source.display_name.into(),
         plan: parsed.plan,
-        balance: parsed.remaining.map(|remaining| Balance { remaining, unit: parsed.unit }),
+        balance: parsed.remaining.map(|remaining| Balance {
+            remaining,
+            unit: parsed.unit,
+        }),
         is_active: Some(parsed.is_active),
         daily: parsed.daily,
         expires_at: parsed.expires_at,
@@ -372,12 +425,18 @@ async fn fetch_one(client: &reqwest::Client, source: &RelaySource, connection: C
 
 async fn fetch_all(client: &reqwest::Client) -> Vec<RelaySnapshot> {
     let Some(dir) = cc_switch_dir() else {
-        return SOURCES.iter().map(|source| RelaySnapshot::failure(source, "not_configured", "No home directory")).collect();
+        return SOURCES
+            .iter()
+            .map(|source| RelaySnapshot::failure(source, "not_configured", "No home directory"))
+            .collect();
     };
     let rows = match read_rows(&dir.join("cc-switch.db")).await {
         Ok(rows) => rows,
         Err(message) => {
-            return SOURCES.iter().map(|source| RelaySnapshot::failure(source, "unavailable", &message)).collect();
+            return SOURCES
+                .iter()
+                .map(|source| RelaySnapshot::failure(source, "unavailable", &message))
+                .collect();
         }
     };
     let settings = current_ids(&dir.join("settings.json"));
@@ -387,7 +446,11 @@ async fn fetch_all(client: &reqwest::Client) -> Vec<RelaySnapshot> {
         async move {
             match connection {
                 Some(connection) => fetch_one(client, source, connection).await,
-                None => RelaySnapshot::failure(source, "not_configured", "No Sub2API entry in CC Switch"),
+                None => RelaySnapshot::failure(
+                    source,
+                    "not_configured",
+                    "No Sub2API entry in CC Switch",
+                ),
             }
         }
     });
@@ -401,7 +464,11 @@ fn within_stale_window(snapshot: &RelaySnapshot, now: &DateTime<Utc>) -> bool {
 }
 
 /// A failed read keeps the last balance (and its expiry) for a day, marked stale.
-fn merge(current: &[RelaySnapshot], incoming: Vec<RelaySnapshot>, now: &DateTime<Utc>) -> Vec<RelaySnapshot> {
+fn merge(
+    current: &[RelaySnapshot],
+    incoming: Vec<RelaySnapshot>,
+    now: &DateTime<Utc>,
+) -> Vec<RelaySnapshot> {
     incoming
         .into_iter()
         .map(|next| {
@@ -413,7 +480,11 @@ fn merge(current: &[RelaySnapshot], incoming: Vec<RelaySnapshot>, now: &DateTime
                 .find(|item| item.id == next.id && item.balance.is_some())
                 .filter(|item| within_stale_window(item, now))
             {
-                Some(previous) => RelaySnapshot { status: "stale".into(), message: next.message, ..previous.clone() },
+                Some(previous) => RelaySnapshot {
+                    status: "stale".into(),
+                    message: next.message,
+                    ..previous.clone()
+                },
                 None => next,
             }
         })
@@ -438,21 +509,33 @@ pub fn cached() -> Vec<RelaySnapshot> {
 
 fn due(cache: Option<&Cache>) -> bool {
     let Some(cache) = cache else { return true };
-    let healthy = cache.values.iter().all(|item| item.status == "ok" || item.status == "not_configured");
+    let healthy = cache
+        .values
+        .iter()
+        .all(|item| item.status == "ok" || item.status == "not_configured");
     cache.at.elapsed() >= if healthy { RELAY_INTERVAL } else { RELAY_RETRY }
 }
 
 /// Refreshes when the last read is old enough; returns `true` when a new reading was stored.
 /// Concurrent callers do not queue: whoever finds a refresh running just keeps the cache.
 pub async fn refresh_if_due(client: &reqwest::Client) -> bool {
-    let Ok(_guard) = REFRESHING.try_lock() else { return false };
-    if !CACHE.lock().map(|cache| due(cache.as_ref())).unwrap_or(true) {
+    let Ok(_guard) = REFRESHING.try_lock() else {
+        return false;
+    };
+    if !CACHE
+        .lock()
+        .map(|cache| due(cache.as_ref()))
+        .unwrap_or(true)
+    {
         return false;
     }
     let incoming = fetch_all(client).await;
     let merged = merge(&cached(), incoming, &Utc::now());
     if let Ok(mut cache) = CACHE.lock() {
-        *cache = Some(Cache { at: Instant::now(), values: merged });
+        *cache = Some(Cache {
+            at: Instant::now(),
+            values: merged,
+        });
     }
     true
 }
@@ -489,13 +572,18 @@ mod tests {
         assert_eq!(parsed.remaining, Some(35.4171));
         assert_eq!(parsed.unit, "USD");
         assert!(parsed.is_active);
-        assert_eq!(parsed.expires_at.as_deref(), Some("2026-10-08T00:51:55.779371+08:00"));
+        assert_eq!(
+            parsed.expires_at.as_deref(),
+            Some("2026-10-08T00:51:55.779371+08:00")
+        );
         assert_eq!(parsed.plan.as_deref(), Some("一周20x"));
     }
 
     #[test]
     fn falls_back_through_quota_and_balance_like_cc_switch() {
-        let parsed = parse_usage(&json!({ "quota": { "remaining": "12.5", "unit": "CNY" }, "is_active": false }));
+        let parsed = parse_usage(
+            &json!({ "quota": { "remaining": "12.5", "unit": "CNY" }, "is_active": false }),
+        );
         assert_eq!(parsed.remaining, Some(12.5));
         assert_eq!(parsed.unit, "CNY");
         assert!(!parsed.is_active);
@@ -506,14 +594,25 @@ mod tests {
         assert!(parsed.is_active);
         assert_eq!(parse_usage(&json!({})).remaining, None);
         // Garbage expiry is dropped, not passed on.
-        assert!(parse_usage(&json!({ "expires_at": "soon" })).expires_at.is_none());
+        assert!(parse_usage(&json!({ "expires_at": "soon" }))
+            .expires_at
+            .is_none());
     }
 
     #[test]
     fn usage_url_tolerates_trailing_slash_and_v1() {
-        assert_eq!(usage_url("https://relay.example"), "https://relay.example/v1/usage");
-        assert_eq!(usage_url("https://relay.example/"), "https://relay.example/v1/usage");
-        assert_eq!(usage_url("https://relay.example/v1/"), "https://relay.example/v1/usage");
+        assert_eq!(
+            usage_url("https://relay.example"),
+            "https://relay.example/v1/usage"
+        );
+        assert_eq!(
+            usage_url("https://relay.example/"),
+            "https://relay.example/v1/usage"
+        );
+        assert_eq!(
+            usage_url("https://relay.example/v1/"),
+            "https://relay.example/v1/usage"
+        );
     }
 
     #[test]
@@ -528,21 +627,56 @@ base_url = "https://right.example"
 [desktop]
 base_url = "https://also-wrong.example"
 "#;
-        assert_eq!(codex_base_url(toml).as_deref(), Some("https://right.example"));
+        assert_eq!(
+            codex_base_url(toml).as_deref(),
+            Some("https://right.example")
+        );
         assert_eq!(codex_base_url("model = \"x\"\n"), None);
     }
 
     #[test]
     fn picks_the_current_sub2api_entry_and_builds_connections() {
         let rows = vec![
-            row("claude-official", "claude", "Claude Official", json!({}), json!({})),
-            row("sub2api-1", "claude", "Sub2API", json!({ "env": { "ANTHROPIC_BASE_URL": "https://a.example", "ANTHROPIC_AUTH_TOKEN": "k1" } }), script()),
-            row("sub2api-2", "claude", "Sub2API", json!({ "env": { "ANTHROPIC_BASE_URL": "https://b.example", "ANTHROPIC_AUTH_TOKEN": "k2" } }), script()),
-            row("sub2api-3", "codex", "Sub2API", json!({ "auth": { "OPENAI_API_KEY": "k3" }, "config": "model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://c.example\"\n" }), script()),
+            row(
+                "claude-official",
+                "claude",
+                "Claude Official",
+                json!({}),
+                json!({}),
+            ),
+            row(
+                "sub2api-1",
+                "claude",
+                "Sub2API",
+                json!({ "env": { "ANTHROPIC_BASE_URL": "https://a.example", "ANTHROPIC_AUTH_TOKEN": "k1" } }),
+                script(),
+            ),
+            row(
+                "sub2api-2",
+                "claude",
+                "Sub2API",
+                json!({ "env": { "ANTHROPIC_BASE_URL": "https://b.example", "ANTHROPIC_AUTH_TOKEN": "k2" } }),
+                script(),
+            ),
+            row(
+                "sub2api-3",
+                "codex",
+                "Sub2API",
+                json!({ "auth": { "OPENAI_API_KEY": "k3" }, "config": "model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://c.example\"\n" }),
+                script(),
+            ),
         ];
-        assert_eq!(pick_row(&rows, "claude", Some("sub2api-2")).unwrap().id, "sub2api-2");
+        assert_eq!(
+            pick_row(&rows, "claude", Some("sub2api-2")).unwrap().id,
+            "sub2api-2"
+        );
         // The current provider is the official one: fall back to the first Sub2API entry.
-        assert_eq!(pick_row(&rows, "claude", Some("claude-official")).unwrap().id, "sub2api-1");
+        assert_eq!(
+            pick_row(&rows, "claude", Some("claude-official"))
+                .unwrap()
+                .id,
+            "sub2api-1"
+        );
         let codex = connection_for(pick_row(&rows, "codex", None).unwrap()).unwrap();
         assert_eq!(codex.base_url, "https://c.example");
         assert_eq!(codex.api_key, "k3");
@@ -554,7 +688,10 @@ base_url = "https://also-wrong.example"
             id: id.into(),
             display_name: id.into(),
             plan: None,
-            balance: Some(Balance { remaining, unit: "USD".into() }),
+            balance: Some(Balance {
+                remaining,
+                unit: "USD".into(),
+            }),
             is_active: Some(true),
             daily: None,
             expires_at: Some("2026-10-08T00:00:00+08:00".into()),
@@ -566,13 +703,18 @@ base_url = "https://also-wrong.example"
 
     #[test]
     fn a_failure_keeps_the_last_balance_as_stale_for_a_day() {
-        let now = DateTime::parse_from_rfc3339("2026-10-01T12:00:00Z").unwrap().with_timezone(&Utc);
+        let now = DateTime::parse_from_rfc3339("2026-10-01T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
         let previous = vec![ok("claude-relay", 35.0, "2026-10-01T11:00:00Z")];
         let failed = RelaySnapshot::failure(&SOURCES[0], "unavailable", "Relay answered HTTP 502");
         let merged = merge(&previous, vec![failed.clone()], &now);
         assert_eq!(merged[0].status, "stale");
         assert_eq!(merged[0].balance.as_ref().unwrap().remaining, 35.0);
-        assert_eq!(merged[0].expires_at.as_deref(), Some("2026-10-08T00:00:00+08:00"));
+        assert_eq!(
+            merged[0].expires_at.as_deref(),
+            Some("2026-10-08T00:00:00+08:00")
+        );
 
         let old = vec![ok("claude-relay", 35.0, "2026-09-29T11:00:00Z")];
         assert_eq!(merge(&old, vec![failed], &now)[0].status, "unavailable");
@@ -600,15 +742,33 @@ base_url = "https://also-wrong.example"
             "expires_at": "2026-10-08T00:51:55.779371+08:00"
         });
         // 2026-10-01 23:30 +08:00
-        let now = DateTime::parse_from_rfc3339("2026-10-01T15:30:00Z").unwrap().with_timezone(&Utc);
+        let now = DateTime::parse_from_rfc3339("2026-10-01T15:30:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
         let daily = parse_daily(Some(&subscription), "USD", now).unwrap();
-        assert_eq!(daily.remaining, 0.0, "over the cap reads as 0, never negative");
+        assert_eq!(
+            daily.remaining, 0.0,
+            "over the cap reads as 0, never negative"
+        );
         assert_eq!(daily.limit, 300.0);
-        assert_eq!(daily.resets_at.as_deref(), Some("2026-10-02T00:00:00+08:00"));
+        assert_eq!(
+            daily.resets_at.as_deref(),
+            Some("2026-10-02T00:00:00+08:00")
+        );
         // No cap (the Codex relay): no daily block at all.
-        assert!(parse_daily(Some(&json!({ "daily_limit_usd": null, "daily_usage_usd": 28.3 })), "USD", now).is_none());
+        assert!(parse_daily(
+            Some(&json!({ "daily_limit_usd": null, "daily_usage_usd": 28.3 })),
+            "USD",
+            now
+        )
+        .is_none());
         // A cap but no timestamp to take a zone from: no guessed reset.
-        let bare = parse_daily(Some(&json!({ "daily_limit_usd": 300, "daily_usage_usd": 16 })), "USD", now).unwrap();
+        let bare = parse_daily(
+            Some(&json!({ "daily_limit_usd": 300, "daily_usage_usd": 16 })),
+            "USD",
+            now,
+        )
+        .unwrap();
         assert_eq!(bare.remaining, 284.0);
         assert!(bare.resets_at.is_none());
     }

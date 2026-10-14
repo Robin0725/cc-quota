@@ -49,12 +49,20 @@ pub fn hit_rect(rect: &HitRect, px: f64, py: f64, tolerance: f64) -> bool {
     if px < left || px > right || py < top || py > bottom {
         return false;
     }
-    let radius = rect.radius.max(0.0).min(rect.width / 2.0).min(rect.height / 2.0);
+    let radius = rect
+        .radius
+        .max(0.0)
+        .min(rect.width / 2.0)
+        .min(rect.height / 2.0);
     if radius <= 0.0 {
         return true;
     }
-    let dx = (rect.x + radius - px).max(px - (rect.x + rect.width - radius)).max(0.0);
-    let dy = (rect.y + radius - py).max(py - (rect.y + rect.height - radius)).max(0.0);
+    let dx = (rect.x + radius - px)
+        .max(px - (rect.x + rect.width - radius))
+        .max(0.0);
+    let dy = (rect.y + radius - py)
+        .max(py - (rect.y + rect.height - radius))
+        .max(0.0);
     dx * dx + dy * dy <= (radius + tolerance) * (radius + tolerance)
 }
 
@@ -72,7 +80,11 @@ pub fn note_lock(locked: bool) {
 pub fn set_hit_regions(regions: Vec<HitRect>) {
     let clean: Vec<HitRect> = regions
         .into_iter()
-        .filter(|rect| [rect.x, rect.y, rect.width, rect.height, rect.radius].iter().all(|v| v.is_finite()))
+        .filter(|rect| {
+            [rect.x, rect.y, rect.width, rect.height, rect.radius]
+                .iter()
+                .all(|v| v.is_finite())
+        })
         .take(32)
         .collect();
     if let Ok(mut current) = REGIONS.lock() {
@@ -163,7 +175,9 @@ pub fn start(app: AppHandle) {
                 applied = None;
                 force = true;
             }
-            let Some(window) = app.get_webview_window("widget") else { continue };
+            let Some(window) = app.get_webview_window("widget") else {
+                continue;
+            };
             if force || tick % 8 == 1 {
                 visible = window.is_visible().unwrap_or(false);
             }
@@ -172,10 +186,13 @@ pub fn start(app: AppHandle) {
                 last_cursor = None;
                 continue;
             }
-            let regions = REGIONS.lock().map(|value| value.clone()).unwrap_or_default();
+            let regions = REGIONS
+                .lock()
+                .map(|value| value.clone())
+                .unwrap_or_default();
             let moved = cursor != last_cursor;
             let reshaped = regions != last_regions;
-            if !(moved || reshaped || force || applied.is_none() || tick % 16 == 0) {
+            if !(moved || reshaped || force || applied.is_none() || tick.is_multiple_of(16)) {
                 continue;
             }
             last_cursor = cursor;
@@ -184,18 +201,21 @@ pub fn start(app: AppHandle) {
                 // Nothing reported yet: behave like before (whole window clickable).
                 true
             } else {
-                if let (Ok(position), Ok(scale)) = (window.outer_position(), window.scale_factor()) {
+                if let (Ok(position), Ok(scale)) = (window.outer_position(), window.scale_factor())
+                {
                     if scale > 0.0 {
                         origin = Some((position.x as f64 / scale, position.y as f64 / scale));
                     }
                 }
                 match (cursor, origin) {
-                    (Some((cx, cy)), Some((ox, oy))) => hit_any(&regions, cx - ox, cy - oy, TOLERANCE),
+                    (Some((cx, cy)), Some((ox, oy))) => {
+                        hit_any(&regions, cx - ox, cy - oy, TOLERANCE)
+                    }
                     // Unknown cursor or window: never leave the orb unclickable.
                     _ => true,
                 }
             };
-            let ignore = !inside && !(button_down && applied == Some(false));
+            let ignore = !(inside || button_down && applied == Some(false));
             if applied != Some(ignore) && window.set_ignore_cursor_events(ignore).is_ok() {
                 applied = Some(ignore);
                 let _ = app.emit_to("widget", "pointer-region", !ignore);
@@ -209,7 +229,13 @@ mod tests {
     use super::*;
 
     fn orb() -> HitRect {
-        HitRect { x: 10.0, y: 10.0, width: 80.0, height: 80.0, radius: 28.0 }
+        HitRect {
+            x: 10.0,
+            y: 10.0,
+            width: 80.0,
+            height: 80.0,
+            radius: 28.0,
+        }
     }
 
     #[test]
@@ -233,7 +259,13 @@ mod tests {
 
     #[test]
     fn radius_is_clamped_to_half_the_shorter_side() {
-        let pill = HitRect { x: 0.0, y: 0.0, width: 20.0, height: 10.0, radius: 999.0 };
+        let pill = HitRect {
+            x: 0.0,
+            y: 0.0,
+            width: 20.0,
+            height: 10.0,
+            radius: 999.0,
+        };
         assert!(hit_rect(&pill, 10.0, 5.0, 0.0));
         assert!(hit_rect(&pill, 5.0, 5.0, 0.0));
         assert!(!hit_rect(&pill, 0.5, 0.5, 0.0));
@@ -242,7 +274,32 @@ mod tests {
     #[test]
     fn empty_and_degenerate() {
         assert!(!hit_any(&[], 1.0, 1.0, TOLERANCE));
-        assert!(!hit_rect(&HitRect { x: 0.0, y: 0.0, width: 0.0, height: 10.0, radius: 0.0 }, 0.0, 5.0, TOLERANCE));
-        assert!(hit_any(&[orb(), HitRect { x: 2.0, y: 94.0, width: 96.0, height: 30.0, radius: 12.0 }], 50.0, 100.0, TOLERANCE));
+        assert!(!hit_rect(
+            &HitRect {
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height: 10.0,
+                radius: 0.0
+            },
+            0.0,
+            5.0,
+            TOLERANCE
+        ));
+        assert!(hit_any(
+            &[
+                orb(),
+                HitRect {
+                    x: 2.0,
+                    y: 94.0,
+                    width: 96.0,
+                    height: 30.0,
+                    radius: 12.0
+                }
+            ],
+            50.0,
+            100.0,
+            TOLERANCE
+        ));
     }
 }
