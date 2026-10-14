@@ -187,6 +187,30 @@ fn apply_rect(app: &AppHandle, rect: Rect) {
     }
 }
 
+/// The orb steps aside while the panel is out (user 10-14): the panel already shows everything
+/// the orb does. Only an orb this module hid comes back, so a tray "hide" in between sticks.
+static ORB_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+fn hide_orb(app: &AppHandle) {
+    let Some(orb) = app.get_webview_window("widget") else { return };
+    if orb.is_visible().unwrap_or(false) && orb.hide().is_ok() {
+        ORB_HIDDEN.store(true, Ordering::SeqCst);
+    }
+}
+
+fn restore_orb(app: &AppHandle) {
+    if ORB_HIDDEN.swap(false, Ordering::SeqCst) {
+        if let Some(orb) = app.get_webview_window("widget") {
+            let _ = orb.show();
+        }
+    }
+}
+
+/// The user changed the orb's visibility themselves: that wins over a pending restore.
+pub fn forget_hidden_orb() {
+    ORB_HIDDEN.store(false, Ordering::SeqCst);
+}
+
 fn show(app: &AppHandle, state: &mut EdgeState, how: Opened, cursor: (f64, f64)) {
     let Some(window) = app.get_webview_window(EDGE_LABEL) else { return };
     state.anchor = cursor;
@@ -195,6 +219,7 @@ fn show(app: &AppHandle, state: &mut EdgeState, how: Opened, cursor: (f64, f64))
     // The window was built non-focusable: ordering it front never makes it key, so the user's
     // typing stays where it was.
     let _ = window.show();
+    hide_orb(app);
     let _ = app.emit_to(EDGE_LABEL, "edge-show", ());
     state.open = Some(how);
     state.opened_at = Instant::now();
@@ -215,6 +240,7 @@ fn begin_hide(app: &AppHandle, state: &mut EdgeState) {
     state.dwell_since = None;
     state.hide_at = Some(Instant::now() + HIDE_ANIMATION);
     let _ = app.emit_to(EDGE_LABEL, "edge-hide", ());
+    restore_orb(app);
     set_escape_hotkey(app, false);
 }
 

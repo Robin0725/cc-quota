@@ -12,7 +12,9 @@ describe("EdgePanel", () => {
 
   it("lists every window in urgency order with background, external detail and last instruction", () => {
     const { container } = render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now }} />);
-    expect(container.querySelector(".ep-header strong")?.textContent).toBe("终端 9 · 等你 2");
+    const counts = container.querySelector(".ep-counts")!;
+    expect(counts.getAttribute("title")).toBe("终端 9 · 等你 2");
+    expect([...counts.querySelectorAll(".ep-count")].map((item) => [item.className.replace("ep-count", "").trim(), item.textContent])).toEqual([["", "9"], ["ep-count--needsYou", "2"], ["ep-count--approval", "1"], ["ep-count--external", "2"], ["ep-count--working", "2"]]);
     const rows = [...container.querySelectorAll(".ep-row")];
     expect(rows).toHaveLength(9);
     expect(rows[0].querySelector("strong")?.textContent).toBe("战斗");
@@ -52,7 +54,7 @@ describe("EdgePanel sidebar controls", () => {
     const options = [...container.querySelectorAll(".ep-away-option")];
     expect(options.map((item) => item.textContent)).toEqual(["在家", "外出"]);
     expect(options[0].getAttribute("aria-checked")).toBe("true");
-    expect(container.querySelector(".ep-away-note")?.textContent).toBe("手机不推送");
+    expect(container.querySelector(".ep-away-note")).toBeNull();
     fireEvent.click(options[1]);
     expect(options[1].getAttribute("aria-checked")).toBe("true");
     expect(container.querySelector(".ep-away-note")?.textContent).toBe("电脑不出声 · 手机推送 · 权限送手机");
@@ -62,11 +64,11 @@ describe("EdgePanel sidebar controls", () => {
     const { container } = render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now }} />);
     const pin = container.querySelector(".ep-pin")!;
     expect(pin.getAttribute("aria-pressed")).toBe("false");
-    expect(container.querySelector(".ep-header span")?.textContent).toBe("⌃⌥⌘T 开关 · Esc 收起");
+    expect(container.querySelector(".ep-hint")?.textContent).toBe("⌃⌥⌘T 开关 · Esc 收起");
     fireEvent.click(pin);
     expect(pin.getAttribute("aria-pressed")).toBe("true");
     expect(container.querySelector(".edge-panel")?.className).toContain("is-pinned");
-    expect(container.querySelector(".ep-header span")?.textContent).toBe("已固定在最上层");
+    expect(container.querySelector(".ep-hint")?.textContent).toBe("已固定在最上层");
   });
 
   it("has a width handle on the left edge", () => {
@@ -80,10 +82,14 @@ describe("EdgePanel sidebar controls", () => {
     const { container } = render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now, quota }} />);
     const rows = [...container.querySelectorAll(".eq-row")];
     expect(rows.map((row) => row.querySelector("strong")?.textContent)).toEqual(["Codex", "Claude", "Kimi Code", "Claude 中转", "Codex 中转"]);
-    const claudeLines = [...rows[1].querySelectorAll(".eq-line > span")].map((item) => item.textContent);
-    expect(claudeLines[0]).toMatch(/^5h：1时5[23]分后（\d\d:\d\d）$/);
-    expect(claudeLines[1]).toMatch(/^周：4天12时后（周.）$/);
-    expect(rows[1].querySelector(".sub-chip")?.textContent).toBe("订阅：剩23天");
+    const claudeLines = [...rows[1].querySelectorAll(".eq-barline")];
+    expect(claudeLines.map((line) => line.querySelector("b")?.textContent)).toEqual(["94%", "86%"]);
+    expect(claudeLines[0].querySelector("small")?.textContent).toMatch(/^1时5[23]分$/);
+    expect(claudeLines[0].getAttribute("title")).toMatch(/^5h：1时5[23]分后（\d\d:\d\d）$/);
+    expect(claudeLines[1].querySelector("small")?.textContent).toBe("4天12时");
+    expect(claudeLines[0].querySelector(".eq-bar i")).not.toBeNull();
+    expect(rows[1].querySelector(".sub-chip")?.textContent).toBe("23天");
+    expect(rows[0].querySelector(".sub-chip svg")).not.toBeNull();
     expect(rows[3].querySelector(".eq-balance")?.textContent).toBe("$35.42");
     expect(rows[4].querySelector(".sub-chip")?.className).toContain("sub-chip--critical");
   });
@@ -97,6 +103,7 @@ describe("EdgePanel sidebar controls", () => {
     const row = [...container.querySelectorAll(".eq-row")][1];
     expect(row.querySelector("strong")?.textContent).toBe("Claude");
     expect(row.querySelector(".eq-line")?.textContent).toBe("暂时读不到额度");
-    expect(row.querySelector(".sub-chip")?.textContent).toBe("订阅：剩23天");
+    expect(row.querySelector(".sub-chip")?.textContent).toBe("23天");
+    expect(row.querySelector(".eq-age")?.textContent).toMatch(/前$/);
   });
 });

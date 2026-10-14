@@ -1,18 +1,22 @@
 import { useState } from "react";
-import { endOfLocalDay, subscriptionLine } from "../lib/countdown";
+import { CalendarBlank } from "@phosphor-icons/react";
+import { endOfLocalDay, subscriptionLine, subscriptionState } from "../lib/countdown";
 import type { ExpiryInfo, Language } from "../types";
 
 /**
  * 「订阅：剩23天」. Manual (or unset) dates open the picker; a date the relay reported itself is
  * shown with an 「自动」 tag and is not editable — the relay is the source of truth for it.
  */
-export function SubscriptionChip({ info, now, language = "zh-CN", onEdit, className = "" }: {
+export function SubscriptionChip({ info, now, language = "zh-CN", onEdit, className = "", compact = false }: {
   info: ExpiryInfo | null | undefined;
   now: Date;
   language?: Language;
   onEdit?: () => void;
   className?: string;
+  /** Sidebar form (user 10-14): just 「23天」, a calendar icon when unset, 「自动」 only in the tooltip. */
+  compact?: boolean;
 }) {
+  if (compact) return <CompactChip info={info} now={now} language={language} onEdit={onEdit} className={className} />;
   const line = subscriptionLine(info, now, language);
   const auto = info?.source === "auto";
   const classes = `sub-chip${line.critical ? " sub-chip--critical" : ""}${info?.expiresAt ? "" : " sub-chip--unset"}${auto ? " sub-chip--auto" : ""} ${className}`.trim();
@@ -29,6 +33,24 @@ export function SubscriptionChip({ info, now, language = "zh-CN", onEdit, classN
       onClick={(event) => { event.stopPropagation(); onEdit(); }}
     >
       {line.text}
+    </button>
+  );
+}
+
+function CompactChip({ info, now, language, onEdit, className }: { info: ExpiryInfo | null | undefined; now: Date; language: Language; onEdit?: () => void; className: string }) {
+  const en = language === "en";
+  const state = subscriptionState(info?.expiresAt, now, language);
+  const auto = info?.source === "auto";
+  const text = state ? (state.expired ? state.text : state.text.replace(/^剩/, "").replace(/ left$/, "")) : null;
+  const title = `${en ? "Subscription" : "订阅"}${state ? `${en ? ": " : "："}${state.text}` : en ? " not set" : "未设置"}${auto ? (en ? " (from the relay)" : "（中转站自动给出）") : onEdit ? (en ? " · click to set" : " · 点击设置") : ""}`;
+  const classes = `sub-chip sub-chip--compact${state?.critical ? " sub-chip--critical" : ""}${state ? "" : " sub-chip--unset"} ${className}`.trim();
+  const body = text ?? <CalendarBlank size={12} weight="bold" aria-hidden="true" />;
+  if (auto || !onEdit) return <span className={classes} title={title} aria-label={title}>{body}</span>;
+  return (
+    <button type="button" className={classes} title={title} aria-label={title}
+      onPointerDown={(event) => event.stopPropagation()}
+      onClick={(event) => { event.stopPropagation(); onEdit(); }}>
+      {body}
     </button>
   );
 }

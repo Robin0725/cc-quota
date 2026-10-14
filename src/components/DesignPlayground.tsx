@@ -5,7 +5,7 @@ import { BASE_PANEL_HEIGHT, mockClaudeWindows, mockClaudeWindowsReport, mockMach
 import { machineSectionHeight, orbBadge } from "../lib/machine";
 import { compactWindowSize, orbBoxSize, stripLayout, type OrbSize, type StripSize, type WindowsMode } from "../lib/windows";
 import type { ClaudeWindow, Language, MachineJobs, MachineStatus, ProviderSnapshot } from "../types";
-import { EdgePanel } from "./EdgePanel";
+import { EdgePanel, type QuotaLook, type WorkingLook } from "./EdgePanel";
 import { OrbBox } from "./OrbBox";
 import { ClaudeWindowsStrip } from "./ClaudeWindowsStrip";
 import { QuotaDetails, QuotaOrb, relaySectionHeight, type ProviderDescriptorMap } from "./QuotaCard";
@@ -119,7 +119,8 @@ function initialMode(): PreviewMode {
 
 export function DesignPlayground() {
   const [mode, setMode] = useState<PreviewMode>(() => initialMode());
-  const screenshotMode = new URLSearchParams(window.location.search).has("shot");
+  const search = new URLSearchParams(window.location.search);
+  const screenshotMode = search.has("shot");
   const isAlertMode = mode === "machine-alert" || mode === "machine-alert-idle";
   const railState = railStates.find((item) => item.value === mode);
   const machine = railState ? railMachine(railState) : mode === "machine-alert" ? machineAlert : mode === "machine-alert-idle" ? machineAlertNoUnity : machineNormal;
@@ -140,7 +141,7 @@ export function DesignPlayground() {
   const preview = edgeState
     ? (
       <div className={`design-edge-frame${edgeState.dark ? " design-edge-frame--dark" : ""}`}>
-        <EdgePanel key={edgeState.value} preview={{ report: edgeState.empty ? { windows: [], machine: { unity: 0, codex: 0 } } : mockClaudeWindowsReport(), nowSeconds: Math.floor(Date.now() / 1000), dark: edgeState.dark, message: edgeState.message, pinned: edgeState.pinned, away: edgeState.away, quota: { snapshots: mockProviderSnapshots(), extras, descriptors: mockProviderDescriptors() } }} />
+        <EdgePanel key={edgeState.value} preview={{ report: edgeState.empty ? { windows: [], machine: { unity: 0, codex: 0 } } : mockClaudeWindowsReport(), nowSeconds: Math.floor(Date.now() / 1000), dark: edgeState.dark, message: edgeState.message, pinned: edgeState.pinned, away: edgeState.away, quota: { snapshots: mockProviderSnapshots(), extras, descriptors: mockProviderDescriptors() }, quotaLook: (search.get("ql") as QuotaLook | null) ?? undefined, workingLook: (search.get("wl") as WorkingLook | null) ?? undefined }} />
       </div>
     )
     : windowState

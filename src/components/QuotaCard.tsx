@@ -50,8 +50,8 @@ interface DetailsProps {
 export const RELAY_ROW_HEIGHT = 22;
 const RELAY_CARD_CHROME = 8 + 14 + 2; // margin-top + vertical padding + borders
 
-export function relaySectionHeight(extras: QuotaExtras | null | undefined): number {
-  const count = shownRelays(extras?.relays).length;
+export function relaySectionHeight(extras: QuotaExtras | null | undefined, now: Date = new Date()): number {
+  const count = shownRelays(extras?.relays, extras?.expiry, now).length;
   return count === 0 ? 0 : RELAY_CARD_CHROME + count * RELAY_ROW_HEIGHT;
 }
 
@@ -353,7 +353,7 @@ export const QuotaDetails = memo(function QuotaDetails({ snapshots, onDrag, onTo
   const now = useMinuteNow(fixedNow);
   const [editing, setEditing] = useState<{ id: string; title: string } | null>(null);
   const edit = onSetExpiry ? (id: string, title: string) => setEditing({ id, title }) : undefined;
-  const relays = shownRelays(extras?.relays);
+  const relays = shownRelays(extras?.relays, extras?.expiry, now);
   let picker: ReactNode = null;
   if (editing && extras && onSetExpiry) {
     picker = (

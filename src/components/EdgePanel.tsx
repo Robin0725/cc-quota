@@ -1,22 +1,29 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
-import { PushPin } from "@phosphor-icons/react";
+import { PushPin, TerminalWindow } from "@phosphor-icons/react";
 import { clampEdgeWidth, edgePanelClose, fetchCachedSnapshots, fetchClaudeWindows, fetchProviderDescriptors, fetchQuotaExtras, focusTerminalTab, getAwayMode, getEdgeSettings, getPreferences, listenEdgePanel, listenEdgePin, listenQuotaExtras, setAwayMode, setEdgePinned, setEdgeWidth, setSubscriptionExpiry } from "../lib/bridge";
 import { clampPercent, isSnapshotDisplayable, quotaTier } from "../lib/format";
 import { dailyQuota, formatBalance, shownRelays, useMinuteNow, windowCountdown } from "../lib/countdown";
 import { ExpiryPicker, SubscriptionChip } from "./Subscription";
 import { copy, normalizeLanguage } from "../lib/i18n";
 import { focusMessage, formatWaitMinutes, isCodexWindow, machineJobsText, showsMinutes, sortWindows, stateText, WINDOWS_POLL_MS } from "../lib/windows";
-import type { ClaudeWindowsReport, Language, ProviderDescriptorDto, ProviderSnapshot, QuotaExtras, UsageWindow } from "../types";
+import type { ClaudeWindow, ClaudeWindowState, ClaudeWindowsReport, Language, ProviderDescriptorDto, ProviderSnapshot, QuotaExtras, UsageWindow } from "../types";
 
 /** Matches `edge::SHORTCUT_LABEL` in Rust. */
 export const EDGE_SHORTCUT = "⌃⌥⌘T";
 /** The away marker can also change from the terminal (`外出.sh`); re-read this often while open. */
 export const AWAY_POLL_MS = 3_000;
 
+/** How the quota block draws: plain text lines, or a bar per window (user 10-14 picked bars). */
+export type QuotaLook = "text" | "bars";
+/** How a working terminal row moves: just the breathing dot, or flowing chevrons (user 10-14). */
+export type WorkingLook = "breathe" | "chevrons";
+/** What the desktop build ships; the playground can show the others side by side. */
+export const EDGE_LOOK: { quota: QuotaLook; working: WorkingLook } = { quota: "bars", working: "chevrons" };
+
 interface Props {
   /** Playground: fixed data, always open, no bridge calls. */
-  preview?: { report: ClaudeWindowsReport; language?: Language; nowSeconds: number; message?: string; dark?: boolean; pinned?: boolean; away?: boolean; quota?: EdgeQuota };
+  preview?: { report: ClaudeWindowsReport; language?: Language; nowSeconds: number; message?: string; dark?: boolean; pinned?: boolean; away?: boolean; quota?: EdgeQuota; quotaLook?: QuotaLook; workingLook?: WorkingLook };
 }
 
 /** Quota block data; the playground and tests pass it in, the desktop build reads it from Rust. */
@@ -38,42 +45,106 @@ function WindowLine({ kind, window, now, language }: { kind: "short" | "weekly";
   );
 }
 
+/** 「12分钟前」: how old a reading is, shown beside a source whose last refresh failed. */
+function ageText(value: string | null | undefined, now: Date, language: Language): string | null {
+  const at = value ? Date.parse(value) : Number.NaN;
+  if (!Number.isFinite(at)) return null;
+  const minutes = Math.max(1, Math.floor((now.getTime() - at) / 60_000));
+  const en = language === "en";
+  if (minutes < 60) return en ? `${minutes}m ago` : `${minutes}分钟前`;
+  if (minutes < 1440) return en ? `${Math.floor(minutes / 60)}h ago` : `${Math.floor(minutes / 60)}小时前`;
+  return en ? `${Math.floor(minutes / 1440)}d ago` : `${Math.floor(minutes / 1440)}天前`;
+}
+
+/** 「1时18分」 / 「3天4时」: the reset countdown without the clock, for the chart rows. */
+function shortCountdown(value: string | null, now: Date, language: Language): string {
+  const end = value ? Date.parse(value) : Number.NaN;
+  if (!Number.isFinite(end)) return "";
+  const minutes = Math.ceil((end - now.getTime()) / 60_000);
+  if (minutes <= 0) return language === "en" ? "now" : "刷新中";
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
+  if (days > 0) return language === "en" ? `${days}d ${hours}h` : `${days}天${hours}时`;
+  return language === "en" ? `${hours ? `${hours}h ` : ""}${minutes % 60}m` : `${hours ? `${hours}时` : ""}${minutes % 60}分`;
+}
+
+/** Share of the window's time still to run (0–100): where the bar would sit if usage were even. */
+function timeLeftPercent(window: UsageWindow, now: Date): number | null {
+  const end = window.resetsAt ? Date.parse(window.resetsAt) : Number.NaN;
+  if (!Number.isFinite(end) || window.windowSeconds <= 0) return null;
+  return Math.max(0, Math.min(100, ((end - now.getTime()) / 1000 / window.windowSeconds) * 100));
+}
+
+/** One bar: fill = quota left, tick = time left. Fill short of the tick = spending faster than time. */
+function QuotaBar({ percent, pace, label }: { percent: number; pace?: number | null; label: string }) {
+  const style = { "--fill": `${percent}%`, ...(pace === null || pace === undefined ? {} : { "--pace": `${pace}%` }) } as CSSProperties;
+  return (
+    <span className={`eq-bar eq-tier--${quotaTier(percent)}`} style={style} role="img" aria-label={label}>
+      <i />
+      {pace === null || pace === undefined ? null : <u />}
+    </span>
+  );
+}
+
+function BarLine({ kind, window, now, language }: { kind: "short" | "weekly"; window: UsageWindow | null; now: Date; language: Language }) {
+  if (!window) return null;
+  const percent = clampPercent(window.remainingPercent);
+  const label = kind === "short" ? "5h" : language === "en" ? "Wk" : "周";
+  const pace = timeLeftPercent(window, now);
+  return (
+    <span className="eq-barline" title={windowCountdown(kind, window, now, language)}>
+      <em>{label}</em>
+      <QuotaBar percent={percent} pace={pace} label={`${label} ${percent}%`} />
+      <b className={`eq-pct eq-pct--${quotaTier(percent)}`}>{percent}%</b>
+      <small>{shortCountdown(window.resetsAt, now, language)}</small>
+    </span>
+  );
+}
+
 /**
  * Every source on one glance: official accounts with their 5h / weekly countdowns, relays with
  * their balance, and each one's subscription expiry (click to set; relay-reported dates are
  * automatic). Countdowns tick every minute; the data itself is the cache of the last round.
  */
-export function EdgeQuotaSection({ quota, language, onSetExpiry }: { quota: EdgeQuota; language: Language; onSetExpiry?: (id: string, expiresAt: string | null) => void }) {
+export function EdgeQuotaSection({ quota, language, onSetExpiry, look = EDGE_LOOK.quota }: { quota: EdgeQuota; language: Language; onSetExpiry?: (id: string, expiresAt: string | null) => void; look?: QuotaLook }) {
   const now = useMinuteNow(quota.now);
   const [editing, setEditing] = useState<{ id: string; title: string } | null>(null);
   const order = (id: string) => { const index = quota.descriptors.findIndex((item) => item.id === id); return index === -1 ? quota.descriptors.length : index; };
   const officials = [...quota.snapshots].sort((a, b) => order(a.provider) - order(b.provider));
-  const relays = shownRelays(quota.extras?.relays);
+  const relays = shownRelays(quota.extras?.relays, quota.extras?.expiry, now);
   const accent = (id: string) => quota.descriptors.find((item) => item.id === id)?.accentHex;
   const style = (hex: string | undefined) => (hex ? ({ "--provider-accent": hex } as CSSProperties) : undefined);
   const edit = onSetExpiry && quota.extras ? (id: string, title: string) => setEditing({ id, title }) : undefined;
   const name = (snapshot: ProviderSnapshot) => quota.descriptors.find((item) => item.id === snapshot.provider)?.displayName ?? snapshot.displayName;
   if (officials.length === 0 && relays.length === 0) return null;
   return (
-    <section className="ep-quota" aria-label={language === "en" ? "Quota" : "额度"}>
-      {officials.map((snapshot) => (
-        <div className={`eq-row${snapshot.status === "ok" ? "" : " eq-row--stale"}`} key={snapshot.provider} style={style(accent(snapshot.provider))}>
+    <section className={`ep-quota ep-quota--${look}`} aria-label={language === "en" ? "Quota" : "额度"}>
+      {officials.map((snapshot) => {
+        const shown = isSnapshotDisplayable(snapshot, now);
+        const head = (
           <span className="eq-head">
             <i aria-hidden="true" />
             <strong>{name(snapshot)}</strong>
-            {quota.extras ? <SubscriptionChip info={quota.extras.expiry[snapshot.provider]} now={now} language={language} onEdit={edit ? () => edit(snapshot.provider, name(snapshot)) : undefined} /> : null}
+            {snapshot.status === "ok" ? null : <small className="eq-age">{ageText(snapshot.updatedAt, now, language)}</small>}
+            {quota.extras ? <SubscriptionChip compact info={quota.extras.expiry[snapshot.provider]} now={now} language={language} onEdit={edit ? () => edit(snapshot.provider, name(snapshot)) : undefined} /> : null}
           </span>
-          {isSnapshotDisplayable(snapshot, now) ? (
+        );
+        const Line = look === "bars" ? BarLine : WindowLine;
+        return (
+        <div className={`eq-row${snapshot.status === "ok" ? "" : " eq-row--stale"}`} key={snapshot.provider} style={style(accent(snapshot.provider))}>
+          {head}
+          {shown ? (
             <>
-              <WindowLine kind="short" window={snapshot.shortWindow} now={now} language={language} />
-              <WindowLine kind="weekly" window={snapshot.weeklyWindow} now={now} language={language} />
+              <Line kind="short" window={snapshot.shortWindow} now={now} language={language} />
+              <Line kind="weekly" window={snapshot.weeklyWindow} now={now} language={language} />
             </>
           ) : (
             // Kept as a row, not hidden: its subscription date must stay reachable.
             <span className="eq-line" title={snapshot.message ?? undefined}><span>{snapshot.status === "signed_out" ? (language === "en" ? "Not signed in" : "官号未登录") : (language === "en" ? "Quota unavailable" : "暂时读不到额度")}</span></span>
           )}
         </div>
-      ))}
+        );
+      })}
       {relays.map((relay) => {
         const daily = dailyQuota(relay.daily, now, language);
         return (
@@ -81,12 +152,27 @@ export function EdgeQuotaSection({ quota, language, onSetExpiry }: { quota: Edge
           <span className="eq-head">
             <i aria-hidden="true" />
             <strong>{relay.displayName}</strong>
-            {quota.extras ? <SubscriptionChip info={quota.extras.expiry[relay.id]} now={now} language={language} onEdit={edit ? () => edit(relay.id, relay.displayName) : undefined} /> : null}
+            {relay.status === "ok" ? null : <small className="eq-age">{ageText(relay.updatedAt, now, language)}</small>}
+            {quota.extras ? <SubscriptionChip compact info={quota.extras.expiry[relay.id]} now={now} language={language} onEdit={edit ? () => edit(relay.id, relay.displayName) : undefined} /> : null}
           </span>
-          {daily ? (
+          {daily && look !== "text" && relay.daily ? (
+            <span className="eq-barline eq-barline--relay" title={`${language === "en" ? "Today" : "今日剩余"} ${daily.amount} / ${daily.limit}${daily.reset ? ` · ${daily.reset}` : ""}`}>
+              <em>{language === "en" ? "Today" : "今日"}</em>
+              <QuotaBar percent={clampPercent(relay.daily.limit > 0 ? (relay.daily.remaining / relay.daily.limit) * 100 : 0)} label={daily.amount} />
+              <b className={`eq-balance${daily.empty ? " eq-pct--critical" : ""}`}>{daily.amount}</b>
+              <small>/{daily.limit}</small>
+            </span>
+          ) : daily ? (
             <span className="eq-line">
               <span>{language === "en" ? `Today (cap ${daily.limit})` : `今日剩余（上限 ${daily.limit}）`}{daily.reset ? ` · ${daily.reset}` : ""}</span>
               <b className={`eq-balance${daily.empty ? " eq-pct--critical" : ""}`}>{daily.amount}</b>
+            </span>
+          ) : look !== "text" ? (
+            <span className="eq-barline eq-barline--relay" title={relay.message ?? undefined}>
+              <em>{language === "en" ? "Bal." : "余额"}</em>
+              <span className="eq-bar eq-bar--none" aria-hidden="true" />
+              <b className="eq-balance">{formatBalance(relay.balance)}</b>
+              <small />
             </span>
           ) : (
             <span className="eq-line">
@@ -111,6 +197,10 @@ export function EdgeQuotaSection({ quota, language, onSetExpiry }: { quota: Edge
   );
 }
 
+/** Header tallies, most urgent first; idle windows only count toward the total. */
+const COUNTED: ClaudeWindowState[] = ["needsYou", "approval", "external", "working"];
+const counts = (windows: ClaudeWindow[], state: ClaudeWindowState) => windows.filter((item) => item.state === state).length;
+
 /**
  * The right sidebar ("dispatch desk"): away-mode switch, then every Claude window with its state,
  * background jobs, what it waits on and the last thing the user asked it. The Rust cursor loop
@@ -118,6 +208,8 @@ export function EdgeQuotaSection({ quota, language, onSetExpiry }: { quota: Edge
  * in/out, keeps its data fresh while open, and owns the pin button and the width drag handle.
  */
 export function EdgePanel({ preview }: Props) {
+  const quotaLook = preview?.quotaLook ?? EDGE_LOOK.quota;
+  const workingLook = preview?.workingLook ?? EDGE_LOOK.working;
   const [report, setReport] = useState<ClaudeWindowsReport>(preview?.report ?? { windows: [], machine: { unity: 0, codex: 0 } });
   const [open, setOpen] = useState(Boolean(preview));
   const [language, setLanguage] = useState<Language>(preview?.language ?? "zh-CN");
@@ -274,7 +366,7 @@ export function EdgePanel({ preview }: Props) {
 
   const pinLabel = pinned ? t.edgeUnpin : t.edgePin;
   return (
-    <main className={`edge-panel${open ? " is-open" : ""}${pinned ? " is-pinned" : ""}${resizing ? " is-resizing" : ""}${preview?.dark ? " edge-panel--dark" : ""}`} aria-label={t.windowsRegion}>
+    <main className={`edge-panel ep-work--${workingLook}${open ? " is-open" : ""}${pinned ? " is-pinned" : ""}${resizing ? " is-resizing" : ""}${preview?.dark ? " edge-panel--dark" : ""}`} aria-label={t.windowsRegion}>
       <div className="ep-resize" role="separator" aria-orientation="vertical" aria-label={t.edgeResize} title={t.edgeResize}
         onPointerDown={startResize} onPointerMove={moveResize} onPointerUp={endResize} onPointerCancel={endResize} />
       <section className={`ep-away${away ? " is-away" : ""}`} aria-label={t.awayLabel}>
@@ -282,12 +374,19 @@ export function EdgePanel({ preview }: Props) {
           <button type="button" role="radio" aria-checked={away === false} className={`ep-away-option${away === false ? " is-on" : ""}`} disabled={awayBusy} onClick={() => chooseAway(false)}>{t.awayHome}</button>
           <button type="button" role="radio" aria-checked={away === true} className={`ep-away-option ep-away-option--out${away === true ? " is-on" : ""}`} disabled={awayBusy} onClick={() => chooseAway(true)}>{t.awayOut}</button>
         </div>
-        <p className="ep-away-note">{away === null ? " " : away ? t.awayOutNote : t.awayHomeNote}</p>
+        {/* At home is the default and needs no note (Kimi review 10-14); away says what it changes. */}
+        {away ? <p className="ep-away-note">{t.awayOutNote}</p> : null}
       </section>
-      <EdgeQuotaSection quota={quota} language={language} onSetExpiry={preview ? undefined : saveExpiry} />
+      <EdgeQuotaSection quota={quota} language={language} look={quotaLook} onSetExpiry={preview ? undefined : saveExpiry} />
       <header className="ep-header">
-        <strong>{t.edgeHeader(sorted.length, waiting)}</strong>
-        <span>{pinned ? t.edgeHintPinned : t.edgeHint(EDGE_SHORTCUT)}</span>
+        <strong className="ep-counts" title={t.edgeHeader(sorted.length, waiting)} aria-label={t.edgeHeader(sorted.length, waiting)}>
+          <span className="ep-count"><TerminalWindow size={14} weight="bold" aria-hidden="true" />{sorted.length}</span>
+          {COUNTED.map((state) => {
+            const count = counts(sorted, state);
+            return count ? <span key={state} className={`ep-count ep-count--${state}`}><i className={`ep-dot ep-dot--${state}`} aria-hidden="true" />{count}</span> : null;
+          })}
+        </strong>
+        <span className="ep-hint">{pinned ? t.edgeHintPinned : t.edgeHint(EDGE_SHORTCUT)}</span>
         <button type="button" className={`ep-pin${pinned ? " is-on" : ""}`} aria-pressed={pinned} aria-label={pinLabel} title={pinLabel} onClick={togglePin}>
           <PushPin size={14} weight={pinned ? "fill" : "regular"} aria-hidden="true" />
         </button>
@@ -298,12 +397,13 @@ export function EdgePanel({ preview }: Props) {
           const minutes = showsMinutes(item.state) ? formatWaitMinutes(item.since, nowSeconds, language) : null;
           return (
             <button type="button" key={item.tty} className={`ep-row ep-row--${item.state}`} onClick={() => activate(item.tty)}>
+              {item.state === "working" && workingLook === "chevrons" ? <span className="ep-flow" aria-hidden="true" /> : null}
               <i className={`ep-dot ep-dot--${item.state}`} aria-hidden="true" />
               <span className="ep-main">
                 <span className="ep-line">
                   {isCodexWindow(item) ? <span className="ep-agent">Codex</span> : null}
                   <strong>{item.name}</strong>
-                  <span className="ep-state">{stateText(item, language)}{minutes ? <b>{minutes}</b> : null}</span>
+                  <span className="ep-state">{item.state === "working" && workingLook === "chevrons" ? <span className="ep-chev" aria-hidden="true"><i /><i /><i /></span> : null}{stateText(item, language)}{minutes ? <b>{minutes}</b> : null}</span>
                   {item.background > 0 ? <span className="ep-pill">{t.windowsBackground(item.background)}</span> : null}
                 </span>
                 {item.lastPrompt ? <span className="ep-prompt">{item.lastPrompt}</span> : null}

@@ -251,6 +251,30 @@ fn inbox_dir() -> Option<PathBuf> {
     dirs::home_dir().map(|home| home.join(INBOX_DIR))
 }
 
+/// Mirrors `relayIsDead` in `src/lib/countdown.ts`: a relay with no number at all, marked inactive,
+/// past its subscription date, or pay-as-you-go (no daily cap) at zero balance is hidden.
+pub fn relay_alive(item: &RelaySnapshot, manual: &BTreeMap<String, String>, now: chrono::DateTime<chrono::Utc>) -> bool {
+    let expiry = expiry::resolve(manual, &item.id, item.expires_at.as_deref());
+    let expired = expiry
+        .expires_at
+        .and_then(|value| chrono::DateTime::parse_from_rfc3339(&value).ok())
+        .is_some_and(|end| end <= now);
+    let broke = item.daily.is_none() && item.balance.as_ref().is_some_and(|balance| balance.remaining <= 0.0);
+    let blank = item.daily.is_none() && item.balance.is_none();
+    !expired && !broke && !blank && item.is_active != Some(false)
+}
+
+/// `relay_alive` for an entry already in the phone file (e.g. carried over from the last write).
+fn exported_relay_alive(item: &ExportProvider, now: chrono::DateTime<chrono::Utc>) -> bool {
+    let expired = item
+        .expires_at
+        .as_deref()
+        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+        .is_some_and(|end| end <= now);
+    let broke = item.daily.is_none() && item.balance.as_ref().is_some_and(|balance| balance.remaining <= 0.0);
+    !expired && !broke
+}
+
 static LAST_OFFICIAL: Mutex<Vec<ProviderSnapshot>> = Mutex::new(Vec::new());
 
 /// Called after every refresh round. Failures are swallowed: the menu bar must never care
@@ -267,8 +291,13 @@ pub fn mirror(snapshots: &[ProviderSnapshot]) {
 pub fn remirror() {
     let Some(dir) = inbox_dir() else { return };
     let officials = LAST_OFFICIAL.lock().map(|last| last.clone()).unwrap_or_default();
-    let relays = crate::relay::cached();
     let manual = expiry::manual();
+    let now = chrono::Utc::now();
+    // Dead relays are neither exported nor expected, so `carry_missing` drops their old entry too.
+    let relays: Vec<RelaySnapshot> = crate::relay::cached()
+        .into_iter()
+        .filter(|item| relay_alive(item, &manual, now))
+        .collect();
     let mut doc = build_export(&officials, &relays, &manual, &chrono::Utc::now().to_rfc3339());
     let expected: Vec<String> = officials
         .iter()
@@ -276,6 +305,9 @@ pub fn remirror() {
         .chain(relays.iter().filter(|item| item.status != "not_configured").map(|item| item.id.clone()))
         .collect();
     carry_missing(&mut doc, &expected, read_previous(&dir).as_ref(), &manual);
+    // A relay that can no longer be read (subscription gone) is carried over from the old file
+    // with its old date and balance: judge that old entry by the same rule, so it drops out too.
+    doc.providers.retain(|item| item.kind != "relay" || exported_relay_alive(item, now));
     let _ = write_export_in(&dir, &doc);
 }
 
@@ -390,6 +422,33 @@ mod tests {
     }
 
     /// The phone side reads these exact keys (contract of 2026-10-01); renaming one breaks it.
+    #[test]
+    fn dead_relays_are_not_alive() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-10-14T12:00:00Z").unwrap().with_timezone(&chrono::Utc);
+        let none = BTreeMap::new();
+        assert!(relay_alive(&relay("a", Some(5.0), Some("2026-12-01T00:00:00Z")), &none, now));
+        assert!(!relay_alive(&relay("a", Some(5.0), Some("2026-10-08T00:51:55+08:00")), &none, now), "expired");
+        assert!(!relay_alive(&relay("a", Some(0.0), None), &none, now), "no daily cap and nothing left");
+        let mut capped = relay("a", Some(0.0), None);
+        capped.daily = Some(DailyQuota { remaining: 0.0, limit: 300.0, unit: "USD".into(), resets_at: None });
+        assert!(relay_alive(&capped, &none, now), "a daily cap refills tomorrow");
+        let mut manual = BTreeMap::new();
+        manual.insert("a".to_string(), "2026-10-01T00:00:00Z".to_string());
+        assert!(!relay_alive(&relay("a", Some(5.0), None), &manual, now), "manual date passed");
+        assert!(!relay_alive(&relay("a", None, None), &none, now), "no number at all");
+        let mut inactive = relay("a", Some(5.0), None);
+        inactive.is_active = Some(false);
+        assert!(!relay_alive(&inactive, &none, now), "relay says inactive");
+    }
+
+    #[test]
+    fn a_carried_over_dead_relay_is_dropped() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-10-14T12:00:00Z").unwrap().with_timezone(&chrono::Utc);
+        let doc = build_export(&[], &[relay("claude-relay", Some(0.0), Some("2026-10-08T00:51:55+08:00")), relay("codex-relay", Some(9.0), Some("2026-12-01T00:00:00Z"))], &BTreeMap::new(), "t");
+        let alive: Vec<_> = doc.providers.iter().filter(|item| exported_relay_alive(item, now)).map(|item| item.id.as_str()).collect();
+        assert_eq!(alive, ["codex-relay"]);
+    }
+
     #[test]
     fn v2_contract_fields_for_officials_and_relays() {
         let mut manual = BTreeMap::new();

@@ -78,9 +78,25 @@ export function formatBalance(balance: RelayBalance | null | undefined): string 
   return `${amount} ${balance.unit}`;
 }
 
-/** Relays worth a row: anything the user actually has configured in CC Switch. */
-export function shownRelays(relays: RelaySnapshot[] | null | undefined): RelaySnapshot[] {
-  return (relays ?? []).filter((item) => item.status !== "not_configured");
+/**
+ * A relay with nothing left to spend: no number at all, the relay says it is inactive, its
+ * subscription date has passed, or it is pay-as-you-go (no daily cap) at zero balance. Hidden on the desktop and left out of the phone file
+ * (`inbox_quota::relay_alive` mirrors this rule); it comes back by itself once it is topped up.
+ */
+export function relayIsDead(relay: RelaySnapshot, expiry: ExpiryInfo | null | undefined, now: Date): boolean {
+  // No number at all (a lapsed subscription answers without one, or cannot be read after a
+  // restart): nothing to show but a dash. A relay read earlier keeps its stale numbers instead.
+  if (!relay.balance && !relay.daily) return true;
+  if (relay.isActive === false) return true;
+  const expiresAt = expiry?.expiresAt ?? relay.expiresAt;
+  const end = expiresAt ? Date.parse(expiresAt) : Number.NaN;
+  if (Number.isFinite(end) && end <= now.getTime()) return true;
+  return !relay.daily && relay.balance !== null && relay.balance.remaining <= 0;
+}
+
+/** Relays worth a row: configured in CC Switch and still with something to spend. */
+export function shownRelays(relays: RelaySnapshot[] | null | undefined, expiry?: Record<string, ExpiryInfo> | null, now: Date = new Date()): RelaySnapshot[] {
+  return (relays ?? []).filter((item) => item.status !== "not_configured" && !relayIsDead(item, expiry?.[item.id], now));
 }
 
 /** Local end of the picked day, as an ISO string — what a "到期日" means to a person. */

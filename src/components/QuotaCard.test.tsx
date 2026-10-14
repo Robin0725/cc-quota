@@ -506,7 +506,7 @@ describe("this Mac status", () => {
     it("sizes the relay card before render from the relay count", () => {
       expect(relaySectionHeight(null)).toBe(0);
       const extras = mockQuotaExtras(fixedNow.getTime());
-      expect(relaySectionHeight(extras)).toBe(24 + 2 * RELAY_ROW_HEIGHT);
+      expect(relaySectionHeight(extras, fixedNow)).toBe(24 + 2 * RELAY_ROW_HEIGHT);
       expect(relaySectionHeight({ ...extras, relays: extras.relays.map((item) => ({ ...item, status: "not_configured" as const })) })).toBe(0);
     });
   });

@@ -509,7 +509,7 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; back
     --ep-bg: rgba(30, 34, 41, 0.88);
     --ep-border: rgba(255, 255, 255, 0.12);
     --ep-text: #e9eef4;
-    --ep-muted: rgba(233, 238, 244, 0.58);
+    --ep-muted: rgba(233, 238, 244, 0.66);
     --ep-faint: rgba(255, 255, 255, 0.09);
     --ep-row-hover: rgba(255, 255, 255, 0.07);
     --ep-shadow: 0 14px 34px rgba(0, 0, 0, 0.45);
@@ -520,7 +520,7 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; back
   --ep-bg: rgba(30, 34, 41, 0.88);
   --ep-border: rgba(255, 255, 255, 0.12);
   --ep-text: #e9eef4;
-  --ep-muted: rgba(233, 238, 244, 0.58);
+  --ep-muted: rgba(233, 238, 244, 0.66);
   --ep-faint: rgba(255, 255, 255, 0.09);
   --ep-row-hover: rgba(255, 255, 255, 0.07);
   --ep-shadow: 0 14px 34px rgba(0, 0, 0, 0.45);
@@ -561,7 +561,7 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; back
 /* 外出模式 switch: two-state segmented control at the very top. */
 .ep-away { flex: 0 0 auto; margin: 0 0 10px; padding: 0 0 9px; border-bottom: 1px solid var(--ep-faint); }
 .ep-away-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 2px; border-radius: 10px; background: var(--ep-faint); }
-.ep-away-option { height: 26px; margin: 0; padding: 0 8px; border: 0; border-radius: 8px; color: var(--ep-muted); background: transparent; font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; transition: background-color 120ms ease, color 120ms ease, transform 80ms ease; }
+.ep-away-option { height: 22px; margin: 0; padding: 0 8px; border: 0; border-radius: 8px; color: var(--ep-muted); background: transparent; font: inherit; font-size: 11px; font-weight: 700; cursor: pointer; transition: background-color 120ms ease, color 120ms ease, transform 80ms ease; }
 .ep-away-option:hover:not(.is-on) { color: var(--ep-text); background: var(--ep-row-hover); }
 .ep-away-option:active { transform: scale(0.97); filter: brightness(0.92); }
 .ep-away-option:disabled { cursor: progress; }
@@ -571,7 +571,7 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; back
 .ep-away-note { margin: 6px 2px 0; color: var(--ep-muted); font-size: 10px; font-weight: 640; line-height: 14px; }
 .ep-away.is-away .ep-away-note { color: #e0700c; }
 .ep-header { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 0 0 8px 2px; }
-.ep-header span { margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
+.ep-header .ep-hint { margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
 .ep-pin { flex: 0 0 auto; width: 24px; height: 24px; display: grid; place-items: center; margin: 0; padding: 0; border: 0; border-radius: 7px; color: var(--ep-muted); background: transparent; cursor: pointer; transition: background-color 120ms ease, color 120ms ease, transform 80ms ease; }
 .ep-pin:hover { color: var(--ep-text); background: var(--ep-row-hover); }
 .ep-pin:active { transform: scale(0.9); background: var(--ep-faint); }
@@ -580,7 +580,7 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; back
 .ep-pin.is-on:active { background: #2457bd; }
 .ep-pin:focus-visible { outline: 1.5px solid rgba(47, 111, 237, 0.76); outline-offset: 1px; }
 .ep-header strong { flex: 0 0 auto; font-size: 13px; font-weight: 700; letter-spacing: -0.01em; }
-.ep-header span { color: var(--ep-muted); font-size: 9px; font-weight: 620; white-space: nowrap; }
+.ep-header .ep-hint { color: var(--ep-muted); font-size: 9px; font-weight: 620; white-space: nowrap; }
 .ep-message { margin: 0 2px 6px; color: #d0452f; font-size: 10px; font-weight: 680; }
 .ep-rows { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 1px; }
 .ep-row { width: 100%; display: flex; align-items: flex-start; gap: 8px; margin: 0; padding: 6px 6px; border: 0; border-radius: 10px; color: inherit; background: transparent; font: inherit; text-align: left; cursor: pointer; }
@@ -597,16 +597,16 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; back
 .ep-line strong { min-width: 0; overflow: hidden; font-size: 12px; font-weight: 680; line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
 .ep-state { flex: 0 0 auto; margin-left: auto; color: var(--ep-muted); font-size: 10px; font-weight: 700; line-height: 16px; white-space: nowrap; }
 .ep-state b { margin-left: 4px; color: var(--ep-muted); font-weight: 600; font-variant-numeric: tabular-nums; }
-.ep-row--needsYou .ep-state { color: #d92d1c; }
-.ep-row--approval .ep-state { color: #e0700c; }
-.ep-row--external .ep-state { color: #8b5cf6; }
+.ep-row--needsYou .ep-state { color: #c7483a; }
+.ep-row--approval .ep-state { color: #cf8120; }
+.ep-row--external .ep-state { color: #9678d8; }
 .ep-row--working .ep-state { color: #3b7bf0; }
 .ep-agent { flex: 0 0 auto; height: 15px; padding: 0 5px; border-radius: 4px; color: var(--ep-codex, #0f6e5c); background: rgba(16, 163, 127, 0.14); font-size: 9px; font-weight: 760; line-height: 15px; white-space: nowrap; }
-.ep-pill { flex: 0 0 auto; height: 15px; padding: 0 5px; border-radius: 8px; color: var(--ep-muted); background: var(--ep-faint); font-size: 9px; font-weight: 700; line-height: 15px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.ep-prompt { overflow: hidden; color: var(--ep-muted); font-size: 10px; font-weight: 520; line-height: 14px; text-overflow: ellipsis; white-space: nowrap; }
+.ep-pill { flex: 0 0 auto; height: 15px; padding: 0 5px; border-radius: 8px; color: var(--ep-muted); background: transparent; box-shadow: inset 0 0 0 1px var(--ep-faint); font-size: 9px; font-weight: 700; line-height: 15px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ep-prompt { overflow: hidden; color: var(--ep-muted); font-size: 10px; font-weight: 560; line-height: 14px; text-overflow: ellipsis; white-space: nowrap; }
 .ep-empty { margin: 18px 0; color: var(--ep-muted); font-size: 11px; text-align: center; }
 .ep-footer { flex: 0 0 auto; margin-top: 8px; padding: 7px 4px 0; border-top: 1px solid var(--ep-faint); color: var(--ep-muted); font-size: 10px; font-weight: 640; }
-.design-edge-frame { position: relative; width: 320px; height: 640px; }
+.design-edge-frame { position: relative; width: 320px; height: 860px; }
 .design-edge-frame .edge-panel { width: 100%; height: 100%; }
 
 @media (prefers-reduced-motion: reduce) {
@@ -680,3 +680,74 @@ button.sub-chip--critical:hover { background: #ad2a1a; }
 .detail-relay b { white-space: nowrap; }
 .detail-relay b em { margin-left: 4px; color: rgba(23, 33, 44, 0.5); font-size: 8px; font-style: normal; font-weight: 650; letter-spacing: 0; }
 .detail-relay b.is-empty { color: #c6311f; }
+
+/* ── Sidebar quota charts + working-row motion (2026-10-14) ───────────────────────────────── */
+/* Tier colours mean "how much is left", never which provider: provider colour stays on the dot. */
+.edge-panel { --eq-healthy: #2f9e6e; --eq-caution: #d08a12; --eq-critical: #d0452f; --eq-track: rgba(23, 33, 44, 0.12); --eq-tick: rgba(0, 0, 0, 0.55); }
+@media (prefers-color-scheme: dark) { .edge-panel { --eq-healthy: #45c08a; --eq-caution: #f0a72e; --eq-critical: #ff6b52; --eq-track: rgba(255, 255, 255, 0.16); --eq-tick: rgba(255, 255, 255, 0.8); } }
+.edge-panel.edge-panel--dark { --eq-healthy: #45c08a; --eq-caution: #f0a72e; --eq-critical: #ff6b52; --eq-track: rgba(255, 255, 255, 0.16); --eq-tick: rgba(255, 255, 255, 0.8); }
+.eq-tier--healthy { --tier: var(--eq-healthy); }
+.eq-tier--caution { --tier: var(--eq-caution); }
+.eq-tier--critical { --tier: var(--eq-critical); }
+.eq-tier--unknown { --tier: var(--ep-muted); }
+
+/* Bars: label · bar · % · countdown, on stable columns so every bar starts and ends together. */
+.ep-quota--bars { gap: 8px; }
+.eq-barline { display: grid; grid-template-columns: 22px minmax(40px, 1fr) 34px 56px; align-items: center; column-gap: 7px; padding-left: 13px; color: var(--ep-muted); font-size: 10px; font-weight: 650; line-height: 16px; }
+.eq-barline--relay { grid-template-columns: 22px minmax(40px, 1fr) auto 34px; }
+.eq-barline em { font-style: normal; font-weight: 700; }
+.eq-barline b { justify-self: end; color: var(--ep-text); font-size: 11px; font-weight: 740; font-variant-numeric: tabular-nums; }
+.eq-barline small { justify-self: end; overflow: hidden; font-size: 10px; font-weight: 560; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.eq-bar { position: relative; height: 6px; border-radius: 999px; background: var(--eq-track); }
+.eq-bar i { position: absolute; inset: 0 auto 0 0; width: var(--fill); border-radius: inherit; background: var(--tier); transition: width 400ms cubic-bezier(0.23, 1, 0.32, 1); }
+/* Time-left tick: where the fill would be if the quota were spent evenly over the window. */
+.eq-bar u { position: absolute; top: -3px; bottom: -3px; left: var(--pace); width: 2px; margin-left: -1px; border-radius: 1px; background: var(--eq-tick); }
+
+/* Working rows. Only transform / opacity animate, so ten rows at once stay on the compositor. */
+.ep-row { position: relative; overflow: hidden; }
+/* Panel hidden (slid away) = nothing to watch: stop every loop. */
+.edge-panel:not(.is-open) .ep-row--working .ep-dot { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) {
+  .ep-row--working .ep-dot { animation: none !important; }
+}
+
+/* Flowing chevrons ››› before 「干活」: each lights up in turn, left to right, like a road sign. */
+.ep-chev { display: inline-flex; align-items: center; gap: 0; margin-right: 4px; vertical-align: -1px; }
+.edge-panel:not(.is-open) .ep-chev i { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) { .ep-chev i { animation: none; opacity: 0.8; } }
+
+/* Header as icons + numbers (user 10-14): ⌨ 9 · ● 2 · ● 1 … */
+.ep-counts { display: inline-flex; align-items: center; gap: 10px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.ep-count { display: inline-flex; align-items: center; gap: 4px; }
+.ep-count .ep-dot { margin-top: 0; animation: none; }
+.ep-count--needsYou { color: #d92d1c; }
+
+/* Compact subscription chip: 「23天」 or a calendar icon. */
+.eq-head .sub-chip--compact { display: inline-flex; align-items: center; min-width: 20px; justify-content: center; padding: 0 5px; }
+.eq-head .sub-chip--compact.sub-chip--unset { color: var(--ep-muted); box-shadow: none; opacity: 0.6; }
+.eq-head .sub-chip--compact.sub-chip--unset:hover { opacity: 1; background: var(--ep-faint); }
+.eq-age { flex: 0 0 auto; padding: 0 5px; border-radius: 5px; color: #b0700c; background: rgba(208, 138, 18, 0.12); font-size: 9px; font-weight: 720; line-height: 14px; white-space: nowrap; }
+.eq-row--stale { opacity: 0.8; }
+
+/* "chevrons" (user 10-14, both kinds): rounded › marks that brighten and nudge right in turn, plus a
+   faint › band under the row's middle that fades out at both ends, so names and prompts stay clean. */
+.ep-work--chevrons .ep-chev { gap: 2px; margin-right: 6px; vertical-align: -1.5px; }
+.ep-work--chevrons .ep-chev i { --base: 0.35; width: 6px; height: 10px; margin: 0; border: 0; transform: none; background: currentColor; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 6 10'%3E%3Cpath d='M1.2 1.2l3.4 3.8-3.4 3.8' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 6 10'%3E%3Cpath d='M1.2 1.2l3.4 3.8-3.4 3.8' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat; animation: ep-chev-glide 1.5s cubic-bezier(0.37, 0, 0.63, 1) infinite; }
+.ep-work--chevrons .ep-chev i:nth-child(2) { --base: 0.6; animation-delay: 0.18s; }
+.ep-work--chevrons .ep-chev i:nth-child(3) { --base: 0.9; animation-delay: 0.36s; }
+@keyframes ep-chev-glide { 0% { opacity: var(--base); transform: translateX(-1px); } 35% { opacity: 1; transform: translateX(2px); } 70%, 100% { opacity: var(--base); transform: translateX(-1px); } }
+.ep-flow { position: absolute; inset: 0 0 0 0; overflow: hidden; pointer-events: none; -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 30%, #000 62%, transparent 88%); mask-image: linear-gradient(to right, transparent 0%, #000 30%, #000 62%, transparent 88%); }
+.ep-flow::before { content: ""; position: absolute; top: 0; bottom: 0; left: -32px; right: 0; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='20'%3E%3Cpath d='M13 4l6 6-6 6' fill='none' stroke='%233b7bf0' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") 0 50% / 32px 20px repeat-x; opacity: 0.1; animation: ep-chev-row 1.6s linear infinite; }
+@media (prefers-color-scheme: dark) { .ep-flow::before { opacity: 0.14; } }
+.edge-panel--dark .ep-flow::before { opacity: 0.14; }
+.ep-flow::before { will-change: transform; }
+.ep-flow ~ * { position: relative; }
+@keyframes ep-chev-row { from { transform: translateX(0); } to { transform: translateX(32px); } }
+.edge-panel:not(.is-open) .ep-flow::before { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) { .ep-flow::before { animation: none; } }
+
+/* Kimi review 10-14: the relay balance row sits on the same grid as the bars (empty lane = no
+   daily cap); 「空闲」 is quiet; only working keeps a vivid colour; the minutes stay muted. */
+.eq-bar--none { background: var(--ep-faint); opacity: 0.5; }
+.ep-row--idle .ep-state { font-size: 9px; opacity: 0.5; }
+.ep-row--working .ep-state b { font-weight: 600; color: var(--ep-muted); }

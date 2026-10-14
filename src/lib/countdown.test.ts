@@ -64,9 +64,24 @@ describe("relays", () => {
   });
 
   it("hides relays CC Switch does not have", () => {
-    const base: RelaySnapshot = { id: "claude-relay", displayName: "Claude 中转", plan: null, balance: null, isActive: null, expiresAt: null, status: "ok", updatedAt: "", message: null };
+    const base: RelaySnapshot = { id: "claude-relay", displayName: "Claude 中转", plan: null, balance: { remaining: 5, unit: "USD" }, isActive: null, expiresAt: null, status: "ok", updatedAt: "", message: null };
     expect(shownRelays([base, { ...base, id: "codex-relay", status: "not_configured" }]).map((item) => item.id)).toEqual(["claude-relay"]);
     expect(shownRelays(undefined)).toEqual([]);
+  });
+
+  it("hides relays with nothing left to spend", () => {
+    const now = new Date("2026-10-14T12:00:00Z");
+    const base: RelaySnapshot = { id: "claude-relay", displayName: "Claude 中转", plan: null, balance: { remaining: 5, unit: "USD" }, isActive: null, expiresAt: "2026-12-01T00:00:00Z", status: "ok", updatedAt: "", message: null };
+    const ids = (relays: RelaySnapshot[], expiry?: Record<string, { expiresAt: string | null; source: null }>) => shownRelays(relays, expiry, now).map((item) => item.id);
+    expect(ids([base])).toEqual(["claude-relay"]);
+    expect(ids([{ ...base, expiresAt: "2026-10-08T00:51:55+08:00" }])).toEqual([]);
+    expect(ids([{ ...base, balance: { remaining: 0, unit: "USD" } }])).toEqual([]);
+    expect(ids([{ ...base, balance: { remaining: 0, unit: "USD" }, daily: { remaining: 0, limit: 300, unit: "USD", resetsAt: null } }])).toEqual(["claude-relay"]);
+    expect(ids([{ ...base, expiresAt: null }], { "claude-relay": { expiresAt: "2026-10-01T00:00:00Z", source: null } })).toEqual([]);
+    expect(ids([{ ...base, status: "unavailable", balance: null, expiresAt: null }])).toEqual([]);
+    expect(ids([{ ...base, status: "stale" }])).toEqual(["claude-relay"]);
+    expect(ids([{ ...base, balance: null }])).toEqual([]);
+    expect(ids([{ ...base, isActive: false }])).toEqual([]);
   });
 
   it("reads a daily cap as today's remaining and when it refills", () => {

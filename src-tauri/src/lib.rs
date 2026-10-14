@@ -1773,6 +1773,7 @@ fn get_preferences(state: State<'_, AppState>) -> Result<WidgetPreferences, Stri
 }
 
 fn apply_widget_visibility(app: &AppHandle, visible: bool) -> Result<(), String> {
+    edge::forget_hidden_orb();
     let window = app
         .get_webview_window("widget")
         .ok_or_else(|| "widget window missing".to_string())?;
