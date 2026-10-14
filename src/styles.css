@@ -630,6 +630,10 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; back
 .ep-agent { flex: 0 0 auto; height: 15px; padding: 0 5px; border-radius: 4px; color: var(--ep-codex, #0f6e5c); background: rgba(16, 163, 127, 0.14); font-size: 9px; font-weight: 760; line-height: 15px; white-space: nowrap; }
 .ep-pill { flex: 0 0 auto; height: 15px; padding: 0 5px; border-radius: 8px; color: var(--ep-muted); background: transparent; box-shadow: inset 0 0 0 1px var(--ep-faint); font-size: 9px; font-weight: 700; line-height: 15px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .ep-prompt { overflow: hidden; color: var(--ep-muted); font-size: 10px; font-weight: 560; line-height: 14px; text-overflow: ellipsis; white-space: nowrap; }
+.ep-group { display: flex; flex-direction: column; gap: 1px; }
+.ep-group + .ep-group { margin-top: 6px; }
+.ep-group-head { display: flex; align-items: baseline; gap: 6px; margin: 0; padding: 2px 2px 3px; color: var(--ep-muted); font-size: 10px; font-weight: 680; letter-spacing: 0.02em; }
+.ep-group-head small { font-size: 9px; font-weight: 620; opacity: 0.8; }
 .ep-empty { margin: 18px 0; color: var(--ep-muted); font-size: 11px; text-align: center; }
 .ep-footer { flex: 0 0 auto; margin-top: 8px; padding: 7px 4px 0; border-top: 1px solid var(--ep-faint); color: var(--ep-muted); font-size: 10px; font-weight: 640; }
 .design-edge-frame { position: relative; width: 320px; height: 860px; }

@@ -159,7 +159,6 @@ export function ClaudeWindowsStrip({ windows, machine, nowSeconds, language, mod
           </div>
         ) : (
           <div className="cw-list">
-            {busy.map(row)}
             {idle.length > 0 ? (
               <button type="button" className="cw-row cw-row--idle-group" aria-expanded={idleOpen} onClick={() => onIdleOpenChange(!idleOpen)}>
                 <i className="cw-dot-mark cw-dot-mark--idle" aria-hidden="true" />
@@ -168,6 +167,7 @@ export function ClaudeWindowsStrip({ windows, machine, nowSeconds, language, mod
               </button>
             ) : null}
             {idleOpen ? idle.map(row) : null}
+            {busy.map(row)}
           </div>
         )}
       </div>

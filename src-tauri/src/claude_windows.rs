@@ -4,6 +4,7 @@
 //! - `<tty>.json`: `{"tty":"ttys007","状态":"干活","时间":1790675835}` — the hook state;
 //! - `<tty>.子代理/`: one file per running subagent (created on SubagentStart, removed on Stop);
 //! - `<tty>.最后一句`: the user's last instruction, plain text.
+//!
 //! This module only reads those files; it never writes under `~/.claude`.
 //!
 //! The live set comes from `ps`, not from the files: a file whose tty has no live `claude` is
@@ -12,6 +13,7 @@
 //! - a background count (subagents + long-running shells), and
 //! - "等外援" (waiting on an external long job: codex exec, Unity batchmode, kimi, model
 //!   generation, budu-build) when the hook itself is not waiting on the user.
+//!
 //! Clicking a window brings its Terminal.app tab to the front through AppleScript.
 
 use crate::machine::run_bounded;
@@ -66,7 +68,9 @@ pub const TAG_IMAGE: &str = "出图";
 pub const TAG_UNITY: &str = "Unity";
 pub const TAG_KIMI: &str = "Kimi";
 pub const TAG_CODEX: &str = "Codex";
-const TAG_ORDER: [&str; 6] = [TAG_BUILD, TAG_MODEL, TAG_IMAGE, TAG_UNITY, TAG_KIMI, TAG_CODEX];
+const TAG_ORDER: [&str; 6] = [
+    TAG_BUILD, TAG_MODEL, TAG_IMAGE, TAG_UNITY, TAG_KIMI, TAG_CODEX,
+];
 
 /// A shell counts as "background" once it has run this long.
 pub const BACKGROUND_SHELL_MIN_SECONDS: i64 = 10;
@@ -92,6 +96,10 @@ pub struct ClaudeWindow {
     pub external: Option<&'static str>,
     /// First 40 characters of the user's last instruction to this window, when known.
     pub last_prompt: Option<String>,
+    /// Project id (线表.json) whose folder holds this window's cwd; `None` when it matches none.
+    pub project: Option<String>,
+    /// That project's position in 线表.json, so the front end can order groups the same way.
+    pub project_rank: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -199,7 +207,13 @@ pub fn claude_processes(rows: &[ProcRow]) -> Vec<ClaudeProcess> {
             _ => {
                 by_tty.insert(
                     row.tty.clone(),
-                    ClaudeProcess { pid: row.pid, tty: row.tty.clone(), started: row.started, args: row.args.clone(), agent: AGENT_CLAUDE },
+                    ClaudeProcess {
+                        pid: row.pid,
+                        tty: row.tty.clone(),
+                        started: row.started,
+                        args: row.args.clone(),
+                        agent: AGENT_CLAUDE,
+                    },
                 );
             }
         }
@@ -224,9 +238,9 @@ fn is_claude_program(row: &ProcRow) -> bool {
 /// Non-interactive Codex runs: `exec`/`e` (dispatched jobs, counted as 等外援 instead) and the
 /// desktop app's `app-server`/`exec-server`/`mcp-server`.
 fn is_codex_background_mode(args: &str) -> bool {
-    args.split_whitespace()
-        .skip(1)
-        .any(|token| matches!(token, "exec" | "e" | "exec-server" | "mcp-server") || token.contains("app-server"))
+    args.split_whitespace().skip(1).any(|token| {
+        matches!(token, "exec" | "e" | "exec-server" | "mcp-server") || token.contains("app-server")
+    })
 }
 
 /// True when any ancestor of `row` is a `claude` (a Codex that Claude started is Claude's job).
@@ -236,7 +250,9 @@ fn has_claude_ancestor(row: &ProcRow, by_pid: &HashMap<u32, &ProcRow>) -> bool {
         if pid <= 1 {
             return false;
         }
-        let Some(parent) = by_pid.get(&pid) else { return false };
+        let Some(parent) = by_pid.get(&pid) else {
+            return false;
+        };
         if is_claude_program(parent) {
             return true;
         }
@@ -266,7 +282,13 @@ pub fn codex_processes(rows: &[ProcRow]) -> Vec<ClaudeProcess> {
             _ => {
                 by_tty.insert(
                     row.tty.clone(),
-                    ClaudeProcess { pid: row.pid, tty: row.tty.clone(), started: row.started, args: row.args.clone(), agent: AGENT_CODEX },
+                    ClaudeProcess {
+                        pid: row.pid,
+                        tty: row.tty.clone(),
+                        started: row.started,
+                        args: row.args.clone(),
+                        agent: AGENT_CODEX,
+                    },
                 );
             }
         }
@@ -279,8 +301,13 @@ pub fn codex_processes(rows: &[ProcRow]) -> Vec<ClaudeProcess> {
 /// Claude windows plus Codex windows; a tty that already has a Claude keeps the Claude.
 pub fn terminal_processes(rows: &[ProcRow]) -> Vec<ClaudeProcess> {
     let mut list = claude_processes(rows);
-    let taken: std::collections::HashSet<String> = list.iter().map(|process| process.tty.clone()).collect();
-    list.extend(codex_processes(rows).into_iter().filter(|process| !taken.contains(&process.tty)));
+    let taken: std::collections::HashSet<String> =
+        list.iter().map(|process| process.tty.clone()).collect();
+    list.extend(
+        codex_processes(rows)
+            .into_iter()
+            .filter(|process| !taken.contains(&process.tty)),
+    );
     list.sort_by(|a, b| a.tty.cmp(&b.tty));
     list
 }
@@ -371,10 +398,18 @@ pub struct TreeFacts {
     pub external: Option<(&'static str, i64)>,
 }
 
-pub fn tree_facts(rows: &[ProcRow], children: &HashMap<u32, Vec<usize>>, root: u32, now: i64) -> TreeFacts {
+pub fn tree_facts(
+    rows: &[ProcRow],
+    children: &HashMap<u32, Vec<usize>>,
+    root: u32,
+    now: i64,
+) -> TreeFacts {
     let mut facts = TreeFacts::default();
     // (row index, already under a shell)
-    let mut stack: Vec<(usize, bool)> = children.get(&root).map(|list| list.iter().map(|&i| (i, false)).collect()).unwrap_or_default();
+    let mut stack: Vec<(usize, bool)> = children
+        .get(&root)
+        .map(|list| list.iter().map(|&i| (i, false)).collect())
+        .unwrap_or_default();
     let mut visited = 0usize;
     while let Some((index, under_shell)) = stack.pop() {
         visited += 1;
@@ -383,11 +418,20 @@ pub fn tree_facts(rows: &[ProcRow], children: &HashMap<u32, Vec<usize>>, root: u
         }
         let row = &rows[index];
         let shell = is_shell(row);
-        if shell && !under_shell && !is_hook(&row.args) && now - row.started > BACKGROUND_SHELL_MIN_SECONDS {
+        if shell
+            && !under_shell
+            && !is_hook(&row.args)
+            && now - row.started > BACKGROUND_SHELL_MIN_SECONDS
+        {
             facts.background_shells += 1;
         }
         if let Some(tag) = classify_external(&row.args) {
-            let rank = |tag: &str| TAG_ORDER.iter().position(|item| *item == tag).unwrap_or(TAG_ORDER.len());
+            let rank = |tag: &str| {
+                TAG_ORDER
+                    .iter()
+                    .position(|item| *item == tag)
+                    .unwrap_or(TAG_ORDER.len())
+            };
             facts.external = match facts.external {
                 Some((current, since)) if rank(current) < rank(tag) => Some((current, since)),
                 Some((current, since)) if current == tag => Some((current, since.min(row.started))),
@@ -403,11 +447,17 @@ pub fn tree_facts(rows: &[ProcRow], children: &HashMap<u32, Vec<usize>>, root: u
 
 /// Machine-wide counts, independent of who started the process.
 pub fn machine_jobs(rows: &[ProcRow]) -> MachineJobs {
-    let codex_pids: std::collections::HashSet<u32> = rows.iter().filter(|row| is_codex_exec(&row.args)).map(|row| row.pid).collect();
+    let codex_pids: std::collections::HashSet<u32> = rows
+        .iter()
+        .filter(|row| is_codex_exec(&row.args))
+        .map(|row| row.pid)
+        .collect();
     MachineJobs {
         unity: rows
             .iter()
-            .filter(|row| crate::machine::parse_ps_line(&format!("0 0 0:00 {}", row.args)).is_some())
+            .filter(|row| {
+                crate::machine::parse_ps_line(&format!("0 0 0:00 {}", row.args)).is_some()
+            })
             .count() as u32,
         codex: rows
             .iter()
@@ -483,12 +533,56 @@ pub fn parse_lsof_cwd(output: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Which project (id, position) a working directory belongs to: equal to the project folder or
+/// under it (`dir/…`). A longer folder wins, so `放置-僵尸列车` never lands in `放置`.
+pub fn project_of(cwd: &str, projects: &[(String, String)]) -> Option<(String, u32)> {
+    let cwd = cwd.trim().trim_end_matches('/');
+    projects
+        .iter()
+        .enumerate()
+        .filter_map(|(rank, (id, dir))| {
+            let dir = dir.trim().trim_end_matches('/');
+            let hit = !dir.is_empty()
+                && (cwd == dir
+                    || cwd
+                        .strip_prefix(dir)
+                        .is_some_and(|rest| rest.starts_with('/')));
+            hit.then(|| (dir.len(), id.clone(), rank as u32))
+        })
+        .max_by_key(|(len, _, _)| *len)
+        .map(|(_, id, rank)| (id, rank))
+}
+
+/// (id, folder) of every project in 线表.json, re-read at most every 30 seconds.
+type ProjectDirs = Vec<(String, String)>;
+static PROJECT_CACHE: Mutex<Option<(i64, ProjectDirs)>> = Mutex::new(None);
+
+fn project_dirs(now: i64) -> Vec<(String, String)> {
+    if let Ok(cache) = PROJECT_CACHE.lock() {
+        if let Some((at, list)) = cache.as_ref() {
+            if now - at < 30 {
+                return list.clone();
+            }
+        }
+    }
+    let list: Vec<(String, String)> = crate::launch::launch_projects()
+        .into_iter()
+        .map(|project| (project.id, project.dir))
+        .collect();
+    if let Ok(mut cache) = PROJECT_CACHE.lock() {
+        *cache = Some((now, list.clone()));
+    }
+    list
+}
+
 /// Joins the live processes with their files and process trees. Absent state file, unreadable
 /// file or a file older than the process all read as idle; an external job under a window that is
 /// not waiting on the user turns it into "external".
 pub fn merge_windows(
     processes: &[ClaudeProcess],
     names: &HashMap<u32, String>,
+    cwds: &HashMap<u32, String>,
+    projects: &[(String, String)],
     files: &HashMap<String, WindowFiles>,
     trees: &HashMap<u32, TreeFacts>,
 ) -> Vec<ClaudeWindow> {
@@ -499,23 +593,39 @@ pub fn merge_windows(
             let fresh = own
                 .and_then(|file| file.state.as_ref())
                 .filter(|file| file.time >= process.started);
-            let hook_state = fresh.map(|file| map_state(&file.state)).unwrap_or(STATE_IDLE);
+            let hook_state = fresh
+                .map(|file| map_state(&file.state))
+                .unwrap_or(STATE_IDLE);
             let tree = trees.get(&process.pid).cloned().unwrap_or_default();
             let waiting_on_user = hook_state == STATE_NEEDS_YOU || hook_state == STATE_APPROVAL;
             let (state, since, external) = match tree.external {
-                Some((tag, started)) if !waiting_on_user => (STATE_EXTERNAL, Some(started), Some(tag)),
+                Some((tag, started)) if !waiting_on_user => {
+                    (STATE_EXTERNAL, Some(started), Some(tag))
+                }
                 _ => (hook_state, fresh.map(|file| file.time), None),
+            };
+            let (project, project_rank) = match cwds
+                .get(&process.pid)
+                .and_then(|cwd| project_of(cwd, projects))
+            {
+                Some((id, rank)) => (Some(id), Some(rank)),
+                None => (None, None),
             };
             ClaudeWindow {
                 tty: process.tty.clone(),
                 pid: process.pid,
                 agent: process.agent,
-                name: names.get(&process.pid).cloned().unwrap_or_else(|| "终端".to_string()),
+                name: names
+                    .get(&process.pid)
+                    .cloned()
+                    .unwrap_or_else(|| "终端".to_string()),
                 state,
                 since,
                 background: own.map(|file| file.subagents).unwrap_or(0) + tree.background_shells,
                 external,
                 last_prompt: own.and_then(|file| file.last_prompt.clone()),
+                project,
+                project_rank,
             }
         })
         .collect()
@@ -523,9 +633,10 @@ pub fn merge_windows(
 
 /// Window names never change for a given process, so each (pid, start) is resolved once — the cwd
 /// fallback costs an `lsof` call that should not run every two seconds.
-static NAME_CACHE: Mutex<Option<HashMap<(u32, i64), String>>> = Mutex::new(None);
+type NameCwd = (String, Option<String>);
+static NAME_CACHE: Mutex<Option<HashMap<(u32, i64), NameCwd>>> = Mutex::new(None);
 
-async fn resolve_name(process: &ClaudeProcess) -> String {
+async fn resolve_name(process: &ClaudeProcess) -> NameCwd {
     let key = (process.pid, process.started);
     if let Some(name) = NAME_CACHE
         .lock()
@@ -535,18 +646,15 @@ async fn resolve_name(process: &ClaudeProcess) -> String {
         return name;
     }
     let mut name = name_from_args(&process.args);
-    let mut definitive = true;
+    // The cwd is needed for the project grouping even when the args already name the window.
+    let pid = process.pid.to_string();
+    let output = run_bounded("/usr/sbin/lsof", &["-a", "-p", &pid, "-d", "cwd", "-Fn"]).await;
+    let definitive = output.is_some();
+    let cwd = output.as_deref().and_then(parse_lsof_cwd);
     if name.is_none() {
-        let pid = process.pid.to_string();
-        let output = run_bounded("/usr/sbin/lsof", &["-a", "-p", &pid, "-d", "cwd", "-Fn"]).await;
-        definitive = output.is_some();
-        name = output
-            .as_deref()
-            .and_then(parse_lsof_cwd)
-            .as_deref()
-            .and_then(name_from_cwd);
+        name = cwd.as_deref().and_then(name_from_cwd);
     }
-    let name = name.unwrap_or_else(|| "终端".to_string());
+    let name = (name.unwrap_or_else(|| "终端".to_string()), cwd);
     if definitive {
         if let Ok(mut cache) = NAME_CACHE.lock() {
             let map = cache.get_or_insert_with(HashMap::new);
@@ -583,11 +691,18 @@ fn read_window_files(dir: &Path, process: &ClaudeProcess, now: i64) -> WindowFil
         .filter(|&time| time >= process.started)
         .and_then(|_| std::fs::read(&prompt_path).ok())
         .and_then(|bytes| trim_prompt(&String::from_utf8_lossy(&bytes[..bytes.len().min(4096)])));
-    WindowFiles { state, subagents: count_subagents(&subagent_times, process.started, now), last_prompt }
+    WindowFiles {
+        state,
+        subagents: count_subagents(&subagent_times, process.started, now),
+        last_prompt,
+    }
 }
 
 fn now_seconds() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 #[tauri::command]
@@ -599,16 +714,28 @@ pub async fn get_claude_windows() -> Result<ClaudeWindowsReport, String> {
     let rows = parse_procs(&output);
     let processes = terminal_processes(&rows);
     let children = children_map(&rows);
-    let dir = dirs::home_dir().unwrap_or_default().join(".claude").join("窗口状态");
+    let dir = dirs::home_dir()
+        .unwrap_or_default()
+        .join(".claude")
+        .join("窗口状态");
+    let projects = project_dirs(now);
     let mut names = HashMap::new();
+    let mut cwds = HashMap::new();
     let mut files = HashMap::new();
     let mut trees = HashMap::new();
     for process in &processes {
-        names.insert(process.pid, resolve_name(process).await);
+        let (name, cwd) = resolve_name(process).await;
+        names.insert(process.pid, name);
+        if let Some(cwd) = cwd {
+            cwds.insert(process.pid, cwd);
+        }
         files.insert(process.tty.clone(), read_window_files(&dir, process, now));
         trees.insert(process.pid, tree_facts(&rows, &children, process.pid, now));
     }
-    Ok(ClaudeWindowsReport { windows: merge_windows(&processes, &names, &files, &trees), machine: machine_jobs(&rows) })
+    Ok(ClaudeWindowsReport {
+        windows: merge_windows(&processes, &names, &cwds, &projects, &files, &trees),
+        machine: machine_jobs(&rows),
+    })
 }
 
 pub fn focus_script(tty: &str) -> String {
@@ -684,21 +811,52 @@ mod tests {
     }
 
     fn process(pid: u32, tty: &str, started: i64) -> ClaudeProcess {
-        ClaudeProcess { pid, tty: tty.into(), started, args: String::new(), agent: AGENT_CLAUDE }
+        ClaudeProcess {
+            pid,
+            tty: tty.into(),
+            started,
+            args: String::new(),
+            agent: AGENT_CLAUDE,
+        }
     }
 
     fn row(pid: u32, ppid: u32, started: i64, comm: &str, args: &str) -> ProcRow {
-        ProcRow { pid, ppid, tty: "??".into(), started, comm: comm.into(), args: args.into() }
+        ProcRow {
+            pid,
+            ppid,
+            tty: "??".into(),
+            started,
+            comm: comm.into(),
+            args: args.into(),
+        }
     }
 
     #[test]
     fn name_regex_matches_start_prompts() {
-        assert_eq!(name_from_args("claude 按规矩开工：总装线。先跑 tools/开工.sh 总装").as_deref(), Some("总装"));
-        assert_eq!(name_from_args("claude 按规矩开工:Boss美术线").as_deref(), Some("Boss美术"));
-        assert_eq!(name_from_args("claude 开工 灵龟庄园线").as_deref(), Some("灵龟庄园"));
-        assert_eq!(name_from_args("claude 按规矩开工：线路线").as_deref(), Some("线路"));
-        assert_eq!(name_from_args("claude 请 开工 总装 线，然后 tools/开工.sh 夜巡").as_deref(), Some("夜巡"));
-        assert_eq!(name_from_args("claude tools/开工.sh   特效 --x").as_deref(), Some("特效"));
+        assert_eq!(
+            name_from_args("claude 按规矩开工：总装线。先跑 tools/开工.sh 总装").as_deref(),
+            Some("总装")
+        );
+        assert_eq!(
+            name_from_args("claude 按规矩开工:Boss美术线").as_deref(),
+            Some("Boss美术")
+        );
+        assert_eq!(
+            name_from_args("claude 开工 灵龟庄园线").as_deref(),
+            Some("灵龟庄园")
+        );
+        assert_eq!(
+            name_from_args("claude 按规矩开工：线路线").as_deref(),
+            Some("线路")
+        );
+        assert_eq!(
+            name_from_args("claude 请 开工 总装 线，然后 tools/开工.sh 夜巡").as_deref(),
+            Some("夜巡")
+        );
+        assert_eq!(
+            name_from_args("claude tools/开工.sh   特效 --x").as_deref(),
+            Some("特效")
+        );
         assert_eq!(name_from_args("claude tools/开工.sh").as_deref(), None);
         assert_eq!(name_from_args("claude --resume").as_deref(), None);
         assert_eq!(name_from_args("claude").as_deref(), None);
@@ -706,8 +864,14 @@ mod tests {
 
     #[test]
     fn cwd_fallbacks() {
-        assert_eq!(parse_lsof_cwd("p6349\nfcwd\nn/Users/robin/Documents/不渡\n").as_deref(), Some("/Users/robin/Documents/不渡"));
-        assert_eq!(name_from_cwd("/Users/robin/Documents/不渡-忘川/").as_deref(), Some("不渡-忘川"));
+        assert_eq!(
+            parse_lsof_cwd("p6349\nfcwd\nn/Users/robin/Documents/不渡\n").as_deref(),
+            Some("/Users/robin/Documents/不渡")
+        );
+        assert_eq!(
+            name_from_cwd("/Users/robin/Documents/不渡-忘川/").as_deref(),
+            Some("不渡-忘川")
+        );
         assert_eq!(name_from_cwd("/").as_deref(), None);
     }
 
@@ -725,7 +889,10 @@ mod tests {
         assert_eq!(rows[1].ppid, 6349);
         let list = claude_processes(&rows);
         assert_eq!(list.len(), 2);
-        assert_eq!((list[0].tty.as_str(), list[0].pid, list[0].started), ("ttys007", 6349, started()));
+        assert_eq!(
+            (list[0].tty.as_str(), list[0].pid, list[0].started),
+            ("ttys007", 6349, started())
+        );
         assert!(list[0].args.contains("总装线"));
         assert_eq!(list[1].tty, "ttys009");
     }
@@ -771,19 +938,41 @@ mod tests {
         let ttys: Vec<(&str, u32)> = list.iter().map(|p| (p.tty.as_str(), p.pid)).collect();
         // 011 plain; 012 with a start prompt; 015 wrapper not exec'd → only the native child.
         // Not: 013 exec, 014 under claude, 016 app-server, 017 `e`, ?? without a tty.
-        assert_eq!(ttys, vec![("ttys011", 502), ("ttys012", 511), ("ttys015", 542)]);
+        assert_eq!(
+            ttys,
+            vec![("ttys011", 502), ("ttys012", 511), ("ttys015", 542)]
+        );
         assert!(list.iter().all(|p| p.agent == AGENT_CODEX));
         assert_eq!(name_from_args(&list[1].args).as_deref(), Some("Boss美术"));
 
         let all = terminal_processes(&rows);
         let agents: Vec<(&str, &str)> = all.iter().map(|p| (p.tty.as_str(), p.agent)).collect();
-        assert_eq!(agents, vec![("ttys011", AGENT_CODEX), ("ttys012", AGENT_CODEX), ("ttys014", AGENT_CLAUDE), ("ttys015", AGENT_CODEX)]);
+        assert_eq!(
+            agents,
+            vec![
+                ("ttys011", AGENT_CODEX),
+                ("ttys012", AGENT_CODEX),
+                ("ttys014", AGENT_CLAUDE),
+                ("ttys015", AGENT_CODEX)
+            ]
+        );
 
         // Its own tree counts background shells and dispatched exec jobs like a Claude window.
         let children = children_map(&rows);
         let facts = tree_facts(&rows, &children, 511, started() + 60);
         assert_eq!(facts.background_shells, 1);
-        let with_job = [rows.clone(), vec![ProcRow { pid: 600, ppid: 512, tty: "ttys012".into(), started: started(), comm: "/Applications/Ch".into(), args: format!("{native} exec review") }]].concat();
+        let with_job = [
+            rows.clone(),
+            vec![ProcRow {
+                pid: 600,
+                ppid: 512,
+                tty: "ttys012".into(),
+                started: started(),
+                comm: "/Applications/Ch".into(),
+                args: format!("{native} exec review"),
+            }],
+        ]
+        .concat();
         let facts = tree_facts(&with_job, &children_map(&with_job), 511, started() + 60);
         assert_eq!(facts.external.map(|(tag, _)| tag), Some(TAG_CODEX));
     }
@@ -792,10 +981,16 @@ mod tests {
     fn codex_background_modes() {
         assert!(is_codex_background_mode("/x/codex exec hi"));
         assert!(is_codex_background_mode("/x/codex e hi"));
-        assert!(is_codex_background_mode("/x/codex -c a=b app-server --listen unix://"));
-        assert!(is_codex_background_mode("/x/codex exec-server --remote https://x"));
+        assert!(is_codex_background_mode(
+            "/x/codex -c a=b app-server --listen unix://"
+        ));
+        assert!(is_codex_background_mode(
+            "/x/codex exec-server --remote https://x"
+        ));
         assert!(!is_codex_background_mode("/x/codex"));
-        assert!(!is_codex_background_mode("/x/codex --yolo 按规矩开工：战斗线"));
+        assert!(!is_codex_background_mode(
+            "/x/codex --yolo 按规矩开工：战斗线"
+        ));
         assert!(!is_codex_background_mode("/x/codex resume"));
     }
 
@@ -809,20 +1004,65 @@ mod tests {
     fn classifies_external_jobs() {
         let unity = "/Applications/Unity/Hub/Editor/6000.3.19f1/Unity.app/Contents/MacOS/Unity";
         assert_eq!(classify_external(&format!("{unity} -batchmode -projectPath /x/不渡 -executeMethod WangchuanRiverbedBuild.RunMainWalk")), Some(TAG_UNITY));
-        assert_eq!(classify_external(&format!("{unity} -batchmode -projectPath /x -buildTarget OSXUniversal")), Some(TAG_BUILD));
-        assert_eq!(classify_external(&format!("{unity} -batchmode -executeMethod Builder.BuildOpeningSlimMac")), Some(TAG_BUILD));
-        assert_eq!(classify_external(&format!("{unity} -projectPath /x")), None, "an open editor is not a job");
-        assert_eq!(classify_external(&format!("{unity} -batchmode -name AssetImportWorker0")), None);
-        assert_eq!(classify_external("/bin/zsh -c tools/budu-build.sh 正式版"), Some(TAG_BUILD));
-        assert_eq!(classify_external("/bin/bash tools/模型出图/出图.sh 混元 M-012"), Some(TAG_MODEL));
-        assert_eq!(classify_external("node /usr/local/bin/codex exec 用 Tripo 生成怪物"), Some(TAG_MODEL));
-        assert_eq!(classify_external("codex exec -i ref.png 出一张概念图"), Some(TAG_IMAGE));
-        assert_eq!(classify_external("/opt/homebrew/bin/codex exec --model x make an image of a tree"), Some(TAG_IMAGE));
-        assert_eq!(classify_external("node /opt/homebrew/bin/codex exec review the diff"), Some(TAG_CODEX));
-        assert_eq!(classify_external("/bin/zsh -c codex exec review"), None, "the wrapper shell is not the job");
-        assert_eq!(classify_external("/Users/robin/.local/bin/kimi --yolo"), Some(TAG_KIMI));
+        assert_eq!(
+            classify_external(&format!(
+                "{unity} -batchmode -projectPath /x -buildTarget OSXUniversal"
+            )),
+            Some(TAG_BUILD)
+        );
+        assert_eq!(
+            classify_external(&format!(
+                "{unity} -batchmode -executeMethod Builder.BuildOpeningSlimMac"
+            )),
+            Some(TAG_BUILD)
+        );
+        assert_eq!(
+            classify_external(&format!("{unity} -projectPath /x")),
+            None,
+            "an open editor is not a job"
+        );
+        assert_eq!(
+            classify_external(&format!("{unity} -batchmode -name AssetImportWorker0")),
+            None
+        );
+        assert_eq!(
+            classify_external("/bin/zsh -c tools/budu-build.sh 正式版"),
+            Some(TAG_BUILD)
+        );
+        assert_eq!(
+            classify_external("/bin/bash tools/模型出图/出图.sh 混元 M-012"),
+            Some(TAG_MODEL)
+        );
+        assert_eq!(
+            classify_external("node /usr/local/bin/codex exec 用 Tripo 生成怪物"),
+            Some(TAG_MODEL)
+        );
+        assert_eq!(
+            classify_external("codex exec -i ref.png 出一张概念图"),
+            Some(TAG_IMAGE)
+        );
+        assert_eq!(
+            classify_external("/opt/homebrew/bin/codex exec --model x make an image of a tree"),
+            Some(TAG_IMAGE)
+        );
+        assert_eq!(
+            classify_external("node /opt/homebrew/bin/codex exec review the diff"),
+            Some(TAG_CODEX)
+        );
+        assert_eq!(
+            classify_external("/bin/zsh -c codex exec review"),
+            None,
+            "the wrapper shell is not the job"
+        );
+        assert_eq!(
+            classify_external("/Users/robin/.local/bin/kimi --yolo"),
+            Some(TAG_KIMI)
+        );
         assert_eq!(classify_external("python3 /x/kimi -p hi"), Some(TAG_KIMI));
-        assert_eq!(classify_external("/bin/zsh /Users/robin/.claude/hooks/state.sh codex exec"), None);
+        assert_eq!(
+            classify_external("/bin/zsh /Users/robin/.claude/hooks/state.sh codex exec"),
+            None
+        );
         assert_eq!(classify_external("grep -r kimi docs"), None);
         assert_eq!(classify_external("/bin/zsh -c ls"), None);
     }
@@ -832,13 +1072,43 @@ mod tests {
         let now = 10_000;
         let rows = vec![
             row(10, 1, 0, "claude", "claude"),
-            row(11, 10, now - 60, "/bin/zsh", "/bin/zsh -c source snap && npm test"), // counts
-            row(12, 11, now - 60, "/bin/bash", "bash scripts/x.sh"),                   // nested shell, not counted
-            row(13, 10, now - 3, "/bin/zsh", "/bin/zsh -c ls"),                        // too young
-            row(14, 10, now - 60, "/bin/zsh", "/bin/zsh /Users/r/.claude/hooks/state.sh"), // hook
-            row(15, 11, now - 50, "node", "node /opt/homebrew/bin/codex exec review"),
-            row(16, 15, now - 40, "codex", "/opt/homebrew/lib/codex/codex exec review"),
-            row(17, 10, now - 20, "/bin/zsh", "/bin/zsh -c tools/模型出图/出图.sh 混元 A"),
+            row(
+                11,
+                10,
+                now - 60,
+                "/bin/zsh",
+                "/bin/zsh -c source snap && npm test",
+            ), // counts
+            row(12, 11, now - 60, "/bin/bash", "bash scripts/x.sh"), // nested shell, not counted
+            row(13, 10, now - 3, "/bin/zsh", "/bin/zsh -c ls"),      // too young
+            row(
+                14,
+                10,
+                now - 60,
+                "/bin/zsh",
+                "/bin/zsh /Users/r/.claude/hooks/state.sh",
+            ), // hook
+            row(
+                15,
+                11,
+                now - 50,
+                "node",
+                "node /opt/homebrew/bin/codex exec review",
+            ),
+            row(
+                16,
+                15,
+                now - 40,
+                "codex",
+                "/opt/homebrew/lib/codex/codex exec review",
+            ),
+            row(
+                17,
+                10,
+                now - 20,
+                "/bin/zsh",
+                "/bin/zsh -c tools/模型出图/出图.sh 混元 A",
+            ),
             row(20, 1, 0, "claude", "claude"),
         ];
         let children = children_map(&rows);
@@ -854,66 +1124,244 @@ mod tests {
     fn subagents_ignore_stale_and_pre_session_files() {
         let now = 100_000;
         let start = 90_000;
-        assert_eq!(count_subagents(&[now - 10, now - 100, start - 1, now - 3 * 3600 - 1, start], start, now), 3);
+        assert_eq!(
+            count_subagents(
+                &[now - 10, now - 100, start - 1, now - 3 * 3600 - 1, start],
+                start,
+                now
+            ),
+            3
+        );
         assert_eq!(count_subagents(&[], start, now), 0);
     }
 
     #[test]
     fn prompt_is_collapsed_and_cut_to_forty_chars() {
-        assert_eq!(trim_prompt("  1、要更像闭眼。\n2、要画面同步。  ").as_deref(), Some("1、要更像闭眼。 2、要画面同步。"));
-        assert_eq!(trim_prompt(&"字".repeat(60)).map(|s| s.chars().count()), Some(40));
+        assert_eq!(
+            trim_prompt("  1、要更像闭眼。\n2、要画面同步。  ").as_deref(),
+            Some("1、要更像闭眼。 2、要画面同步。")
+        );
+        assert_eq!(
+            trim_prompt(&"字".repeat(60)).map(|s| s.chars().count()),
+            Some(40)
+        );
         assert_eq!(trim_prompt(" \n "), None);
-        assert_eq!(trim_prompt("<task-notification> <task-id>ab3</task-id>"), None);
+        assert_eq!(
+            trim_prompt("<task-notification> <task-id>ab3</task-id>"),
+            None
+        );
     }
 
     #[test]
     fn merge_maps_states_and_drops_stale_absent_and_dead() {
         let start = 1_000;
-        let processes = vec![process(1, "ttys001", start), process(2, "ttys002", start), process(3, "ttys003", start), process(4, "ttys004", start), process(5, "ttys005", start)];
+        let processes = vec![
+            process(1, "ttys001", start),
+            process(2, "ttys002", start),
+            process(3, "ttys003", start),
+            process(4, "ttys004", start),
+            process(5, "ttys005", start),
+        ];
         let mut names = HashMap::new();
         names.insert(1, "总装".to_string());
-        let file = |state: &str, time: i64| WindowFiles { state: Some(StateFile { state: state.into(), time }), ..Default::default() };
+        let file = |state: &str, time: i64| WindowFiles {
+            state: Some(StateFile {
+                state: state.into(),
+                time,
+            }),
+            ..Default::default()
+        };
         let mut files = HashMap::new();
-        files.insert("ttys001".into(), WindowFiles { subagents: 2, last_prompt: Some("做完了吗".into()), ..file("等你", 1_500) });
+        files.insert(
+            "ttys001".into(),
+            WindowFiles {
+                subagents: 2,
+                last_prompt: Some("做完了吗".into()),
+                ..file("等你", 1_500)
+            },
+        );
         files.insert("ttys002".into(), file("干活", 999)); // older than the process
         files.insert("ttys003".into(), file("等批准", 1_000)); // same second counts
         files.insert("ttys005".into(), file("别的", 2_000)); // unknown value
         files.insert("ttys099".into(), file("干活", 2_000)); // dead tty
-        let merged = merge_windows(&processes, &names, &files, &HashMap::new());
+        let merged = merge_windows(
+            &processes,
+            &names,
+            &HashMap::new(),
+            &[],
+            &files,
+            &HashMap::new(),
+        );
         assert_eq!(merged.len(), 5);
-        assert_eq!((merged[0].name.as_str(), merged[0].state, merged[0].since, merged[0].background), ("总装", STATE_NEEDS_YOU, Some(1_500), 2));
+        assert_eq!(
+            (
+                merged[0].name.as_str(),
+                merged[0].state,
+                merged[0].since,
+                merged[0].background
+            ),
+            ("总装", STATE_NEEDS_YOU, Some(1_500), 2)
+        );
         assert_eq!(merged[0].agent, AGENT_CLAUDE);
-        let codex = ClaudeProcess { agent: AGENT_CODEX, ..process(9, "ttys009", start) };
+        let codex = ClaudeProcess {
+            agent: AGENT_CODEX,
+            ..process(9, "ttys009", start)
+        };
         let mut codex_files = HashMap::new();
         codex_files.insert("ttys009".into(), file("干活", 1_200));
-        let merged_codex = merge_windows(&[codex], &HashMap::new(), &codex_files, &HashMap::new());
-        assert_eq!((merged_codex[0].agent, merged_codex[0].state), (AGENT_CODEX, STATE_WORKING));
+        let merged_codex = merge_windows(
+            &[codex],
+            &HashMap::new(),
+            &HashMap::new(),
+            &[],
+            &codex_files,
+            &HashMap::new(),
+        );
+        assert_eq!(
+            (merged_codex[0].agent, merged_codex[0].state),
+            (AGENT_CODEX, STATE_WORKING)
+        );
         assert_eq!(merged[0].last_prompt.as_deref(), Some("做完了吗"));
-        assert_eq!((merged[1].name.as_str(), merged[1].state, merged[1].since), ("终端", STATE_IDLE, None));
-        assert_eq!((merged[2].state, merged[2].since), (STATE_APPROVAL, Some(1_000)));
+        assert_eq!(
+            (merged[1].name.as_str(), merged[1].state, merged[1].since),
+            ("终端", STATE_IDLE, None)
+        );
+        assert_eq!(
+            (merged[2].state, merged[2].since),
+            (STATE_APPROVAL, Some(1_000))
+        );
         assert_eq!((merged[3].state, merged[3].since), (STATE_IDLE, None));
         assert_eq!(merged[4].state, STATE_IDLE);
         assert!(merged.iter().all(|window| window.tty != "ttys099"));
     }
 
     #[test]
+    fn cwd_maps_to_its_project_by_folder_prefix() {
+        let projects: Vec<(String, String)> = vec![
+            ("放置".into(), "/Users/r/Documents/放置".into()),
+            ("僵尸列车".into(), "/Users/r/Documents/放置-僵尸列车".into()),
+            ("不渡".into(), "/Users/r/Documents/不渡/".into()),
+        ];
+        assert_eq!(
+            project_of("/Users/r/Documents/放置", &projects),
+            Some(("放置".into(), 0))
+        );
+        assert_eq!(
+            project_of("/Users/r/Documents/放置/src/a", &projects),
+            Some(("放置".into(), 0))
+        );
+        // A sibling folder that only shares the name prefix is not inside the project.
+        assert_eq!(
+            project_of("/Users/r/Documents/放置-僵尸列车", &projects),
+            Some(("僵尸列车".into(), 1))
+        );
+        assert_eq!(
+            project_of("/Users/r/Documents/放置-僵尸列车/tools", &projects),
+            Some(("僵尸列车".into(), 1))
+        );
+        assert_eq!(project_of("/Users/r/Documents/放置二", &projects), None);
+        assert_eq!(
+            project_of("/Users/r/Documents/不渡/docs", &projects),
+            Some(("不渡".into(), 2))
+        );
+        assert_eq!(project_of("/tmp", &projects), None);
+
+        let processes = vec![process(1, "ttys001", 0), process(2, "ttys002", 0)];
+        let cwds: HashMap<u32, String> = [(1, "/Users/r/Documents/放置-僵尸列车/x".to_string())]
+            .into_iter()
+            .collect();
+        let merged = merge_windows(
+            &processes,
+            &HashMap::new(),
+            &cwds,
+            &projects,
+            &HashMap::new(),
+            &HashMap::new(),
+        );
+        assert_eq!(
+            (merged[0].project.as_deref(), merged[0].project_rank),
+            (Some("僵尸列车"), Some(1))
+        );
+        assert_eq!(
+            (merged[1].project.as_deref(), merged[1].project_rank),
+            (None, None)
+        );
+    }
+
+    #[test]
     fn external_jobs_override_work_and_idle_but_not_waiting_on_the_user() {
-        let processes = vec![process(1, "ttys001", 0), process(2, "ttys002", 0), process(3, "ttys003", 0)];
+        let processes = vec![
+            process(1, "ttys001", 0),
+            process(2, "ttys002", 0),
+            process(3, "ttys003", 0),
+        ];
         let mut files = HashMap::new();
-        files.insert("ttys001".into(), WindowFiles { state: Some(StateFile { state: "干活".into(), time: 50 }), ..Default::default() });
-        files.insert("ttys003".into(), WindowFiles { state: Some(StateFile { state: "等你".into(), time: 50 }), ..Default::default() });
-        let job = TreeFacts { background_shells: 1, external: Some((TAG_IMAGE, 40)) };
-        let trees: HashMap<u32, TreeFacts> = [(1, job.clone()), (2, job.clone()), (3, job)].into_iter().collect();
-        let merged = merge_windows(&processes, &HashMap::new(), &files, &trees);
-        assert_eq!((merged[0].state, merged[0].external, merged[0].since, merged[0].background), (STATE_EXTERNAL, Some(TAG_IMAGE), Some(40), 1));
-        assert_eq!((merged[1].state, merged[1].external), (STATE_EXTERNAL, Some(TAG_IMAGE)));
-        assert_eq!((merged[2].state, merged[2].external), (STATE_NEEDS_YOU, None));
+        files.insert(
+            "ttys001".into(),
+            WindowFiles {
+                state: Some(StateFile {
+                    state: "干活".into(),
+                    time: 50,
+                }),
+                ..Default::default()
+            },
+        );
+        files.insert(
+            "ttys003".into(),
+            WindowFiles {
+                state: Some(StateFile {
+                    state: "等你".into(),
+                    time: 50,
+                }),
+                ..Default::default()
+            },
+        );
+        let job = TreeFacts {
+            background_shells: 1,
+            external: Some((TAG_IMAGE, 40)),
+        };
+        let trees: HashMap<u32, TreeFacts> = [(1, job.clone()), (2, job.clone()), (3, job)]
+            .into_iter()
+            .collect();
+        let merged = merge_windows(
+            &processes,
+            &HashMap::new(),
+            &HashMap::new(),
+            &[],
+            &files,
+            &trees,
+        );
+        assert_eq!(
+            (
+                merged[0].state,
+                merged[0].external,
+                merged[0].since,
+                merged[0].background
+            ),
+            (STATE_EXTERNAL, Some(TAG_IMAGE), Some(40), 1)
+        );
+        assert_eq!(
+            (merged[1].state, merged[1].external),
+            (STATE_EXTERNAL, Some(TAG_IMAGE))
+        );
+        assert_eq!(
+            (merged[2].state, merged[2].external),
+            (STATE_NEEDS_YOU, None)
+        );
     }
 
     #[test]
     fn state_file_parses_the_hook_format() {
-        let file: StateFile = serde_json::from_str(r#"{"tty":"ttys007","状态":"干活","时间":1790675835,"会话":"x"}"#).unwrap();
-        assert_eq!(file, StateFile { state: "干活".into(), time: 1_790_675_835 });
+        let file: StateFile =
+            serde_json::from_str(r#"{"tty":"ttys007","状态":"干活","时间":1790675835,"会话":"x"}"#)
+                .unwrap();
+        assert_eq!(
+            file,
+            StateFile {
+                state: "干活".into(),
+                time: 1_790_675_835
+            }
+        );
     }
 
     #[test]
@@ -927,7 +1375,12 @@ mod tests {
 
     #[test]
     fn osascript_errors_classify() {
-        assert_eq!(classify_osascript_error("execution error: Not authorized to send Apple events to Terminal. (-1743)"), "denied");
+        assert_eq!(
+            classify_osascript_error(
+                "execution error: Not authorized to send Apple events to Terminal. (-1743)"
+            ),
+            "denied"
+        );
         assert_eq!(classify_osascript_error("syntax error"), "failed");
     }
 
@@ -935,7 +1388,10 @@ mod tests {
     #[test]
     #[ignore]
     fn live_windows() {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let report = runtime.block_on(get_claude_windows()).unwrap();
         for window in &report.windows {
             println!("{window:?}");

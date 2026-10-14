@@ -17,10 +17,11 @@ describe("EdgePanel", () => {
     expect([...counts.querySelectorAll(".ep-count")].map((item) => [item.className.replace("ep-count", "").trim(), item.textContent])).toEqual([["", "9"], ["ep-count--needsYou", "2"], ["ep-count--approval", "1"], ["ep-count--external", "2"], ["ep-count--working", "2"]]);
     const rows = [...container.querySelectorAll(".ep-row")];
     expect(rows).toHaveLength(9);
-    expect(rows[0].querySelector("strong")?.textContent).toBe("战斗");
-    expect(rows[3].querySelector(".ep-state")?.textContent).toBe("等外援·出图14分");
-    expect(rows[3].querySelector(".ep-pill")?.textContent).toBe("后台 4");
-    expect(rows[3].querySelector(".ep-prompt")?.textContent).toBe("第三段地面贴图重画，照 N2 的水彩");
+    expect(rows[0].querySelector("strong")?.textContent).toBe("灵龟庄园");
+    expect(rows[2].querySelector("strong")?.textContent).toBe("战斗");
+    expect(rows[5].querySelector(".ep-state")?.textContent).toBe("等外援·出图14分");
+    expect(rows[5].querySelector(".ep-pill")?.textContent).toBe("后台 4");
+    expect(rows[5].querySelector(".ep-prompt")?.textContent).toBe("第三段地面贴图重画，照 N2 的水彩");
     expect(container.querySelector(".ep-footer")?.textContent).toBe("全机后台：Unity 1 · Codex 2");
     expect(container.querySelector(".edge-panel")?.className).toContain("is-open");
   });
@@ -84,12 +85,39 @@ describe("EdgePanel sidebar controls", () => {
     const { container } = render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now }} />);
     fireEvent.click(container.querySelector(".ep-launch-toggle")!);
     const names = Array.from(container.querySelectorAll(".ep-launch-name")).map((item) => item.firstChild?.textContent);
-    expect(names).toEqual(["只聊天", "灵龟庄园", "总装", "皮影"]);
+    expect(names).toEqual(["灵龟庄园", "总装", "皮影"]);
     expect(container.querySelectorAll(".ep-launch-row.is-paused")).toHaveLength(1);
-    const codex = container.querySelectorAll(".ep-launch-row")[1].querySelectorAll("button")[1];
+    const codex = container.querySelectorAll(".ep-launch-row")[0].querySelectorAll("button")[1];
     fireEvent.click(codex);
     expect(container.querySelector(".ep-launch")).toBeNull();
     expect(container.querySelector(".ep-message")?.textContent).toBe("不渡·灵龟庄园（Codex） 开起来了");
+  });
+
+  it("sort toggle groups windows by project in 线表 order, 其他 last, and remembers the choice", () => {
+    const base = { pid: 1, since: null, background: 0, external: null, lastPrompt: null };
+    const report = { machine: { unity: 0, codex: 0 }, windows: [
+      { ...base, tty: "t1", name: "散", state: "working" as const, since: now - 60, project: null },
+      { ...base, tty: "t2", name: "乙", state: "working" as const, since: now - 60, project: "僵尸列车", projectRank: 1 },
+      { ...base, tty: "t3", name: "甲", state: "idle" as const, project: "不渡", projectRank: 0 },
+      { ...base, tty: "t4", name: "丙", state: "needsYou" as const, since: now - 60, project: "不渡", projectRank: 0 },
+    ] };
+    window.localStorage.clear();
+    const { container, unmount } = render(<EdgePanel preview={{ report, nowSeconds: now }} />);
+    expect(container.querySelectorAll(".ep-group")).toHaveLength(0);
+    // By state (default): idle first.
+    expect([...container.querySelectorAll(".ep-row strong")].map((n) => n.textContent)).toEqual(["甲", "丙", "散", "乙"]);
+    fireEvent.click(container.querySelector(".ep-sort-toggle")!);
+    const heads = [...container.querySelectorAll(".ep-group-head")].map((n) => n.textContent);
+    expect(heads).toEqual(["不渡2", "僵尸列车1", "其他1"]);
+    expect([...container.querySelectorAll(".ep-row strong")].map((n) => n.textContent)).toEqual(["甲", "丙", "乙", "散"]);
+    expect(window.localStorage.getItem("cc-quota:windows-sort")).toBe("project");
+    unmount();
+    const again = render(<EdgePanel preview={{ report, nowSeconds: now }} />);
+    expect(again.container.querySelectorAll(".ep-group")).toHaveLength(3);
+    fireEvent.click(again.container.querySelector(".ep-sort-toggle")!);
+    expect(again.container.querySelectorAll(".ep-group")).toHaveLength(0);
+    expect(window.localStorage.getItem("cc-quota:windows-sort")).toBe("state");
+    window.localStorage.clear();
   });
 
   it("text size steps by 10% between 80% and 160%", () => {

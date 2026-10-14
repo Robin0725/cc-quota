@@ -3,6 +3,8 @@ import { copy } from "./i18n";
 
 /** Strip display mode: A = one dot per window, B = one row per window. */
 export type WindowsMode = "dots" | "list";
+/** Sidebar list order: by state, or grouped by project. */
+export type WindowsSort = "state" | "project";
 /** Orb sizes offered in the orb's right-click menu. */
 export type OrbSize = "small" | "medium" | "large";
 /** A user-dragged strip size; `null` = automatic (fits the content). */
@@ -11,10 +13,11 @@ export type StripSize = { width: number; height: number } | null;
 export const WINDOWS_MODE_KEY = "cc-quota:windows-mode";
 export const ORB_SIZE_KEY = "cc-quota:orb-size";
 export const STRIP_SIZE_KEY = "cc-quota:strip-size";
+export const WINDOWS_SORT_KEY = "cc-quota:windows-sort";
 export const WINDOWS_POLL_MS = 2_000;
 
-/** Most urgent first: the user is blocking these, then permission prompts, then external jobs. */
-const STATE_RANK: Record<ClaudeWindowState, number> = { needsYou: 0, approval: 1, external: 2, working: 3, idle: 4 };
+/** Idle windows (free to take a new job) come first, then the most urgent: the user is blocking these, then permission prompts, then external jobs. */
+const STATE_RANK: Record<ClaudeWindowState, number> = { idle: 0, needsYou: 1, approval: 2, external: 3, working: 4 };
 export const STATE_ORDER: ClaudeWindowState[] = ["needsYou", "approval", "external", "working", "idle"];
 
 /**
@@ -115,6 +118,33 @@ export function readWindowsMode(): WindowsMode {
 
 export function writeWindowsMode(mode: WindowsMode): void {
   writeStorage(WINDOWS_MODE_KEY, mode);
+}
+
+export function readWindowsSort(): WindowsSort {
+  return readStorage(WINDOWS_SORT_KEY) === "project" ? "project" : "state";
+}
+
+export function writeWindowsSort(sort: WindowsSort): void {
+  writeStorage(WINDOWS_SORT_KEY, sort);
+}
+
+export type WindowGroup = { project: string | null; windows: ClaudeWindow[] };
+
+/**
+ * Windows grouped by project, groups in 线表.json order (`projectRank`); windows that match no
+ * project go last as one group with `project: null`. Inside a group the normal `sortWindows` order.
+ */
+export function groupByProject(windows: ClaudeWindow[]): WindowGroup[] {
+  const groups = new Map<string | null, { rank: number; windows: ClaudeWindow[] }>();
+  for (const item of windows) {
+    const key = item.project ?? null;
+    const entry = groups.get(key) ?? { rank: key === null ? Number.POSITIVE_INFINITY : item.projectRank ?? Number.MAX_SAFE_INTEGER, windows: [] };
+    entry.windows.push(item);
+    groups.set(key, entry);
+  }
+  return [...groups.entries()]
+    .sort((a, b) => a[1].rank - b[1].rank || (a[0] ?? "").localeCompare(b[0] ?? "", "zh-CN"))
+    .map(([project, entry]) => ({ project, windows: sortWindows(entry.windows) }));
 }
 
 /* ---- Orb size ---- */

@@ -81,6 +81,10 @@ export type ExternalTag = "打包" | "建模" | "出图" | "Unity" | "Kimi" | "C
 
 export interface ClaudeWindow {
   tty: string;
+  /** Project id from 线表.json whose folder holds this window's cwd; null/missing = none. */
+  project?: string | null;
+  /** That project's position in 线表.json (group order). */
+  projectRank?: number | null;
   pid: number;
   /** Which CLI runs in this terminal; missing means Claude (older builds). */
   agent?: "claude" | "codex";

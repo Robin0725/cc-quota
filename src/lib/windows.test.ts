@@ -2,7 +2,7 @@
 
 import { afterEach, describe, expect, it } from "vitest";
 import { mockClaudeWindows } from "./bridge";
-import { clampStripSize, compactWindowSize, dotsPerRow, focusMessage, formatWaitMinutes, listRowCount, machineJobsText, orbBoxSize, readOrbSize, readStripSize, readWindowsMode, shortStateText, sortWindows, stripLayout, windowLabel, windowsSummary, WINDOWS_MODE_KEY, STRIP_SIZE_KEY, writeOrbSize, writeStripSize, writeWindowsMode } from "./windows";
+import { groupByProject, readWindowsSort, writeWindowsSort, clampStripSize, compactWindowSize, dotsPerRow, focusMessage, formatWaitMinutes, listRowCount, machineJobsText, orbBoxSize, readOrbSize, readStripSize, readWindowsMode, shortStateText, sortWindows, stripLayout, windowLabel, windowsSummary, WINDOWS_MODE_KEY, STRIP_SIZE_KEY, writeOrbSize, writeStripSize, writeWindowsMode } from "./windows";
 import type { ClaudeWindow } from "../types";
 
 const now = 1_790_000_000;
@@ -11,7 +11,7 @@ const win = (tty: string, state: ClaudeWindow["state"], since: number | null, na
 describe("Claude windows", () => {
   afterEach(() => window.localStorage.clear());
 
-  it("sorts 等你 → 等批准 → 等外援 → 干活 → 空闲, longest wait first within a state", () => {
+  it("sorts 空闲 → 等你 → 等批准 → 等外援 → 干活, longest wait first within a state", () => {
     const sorted = sortWindows([
       win("a", "idle", null, "甲"),
       win("b", "working", now - 60),
@@ -23,7 +23,20 @@ describe("Claude windows", () => {
       win("h", "external", now - 5, "h", { external: "出图" }),
       win("i", "external", now - 50, "i", { external: "Unity" }),
     ]);
-    expect(sorted.map((item) => item.tty)).toEqual(["e", "c", "d", "i", "h", "f", "b", "g", "a"]);
+    expect(sorted.map((item) => item.tty)).toEqual(["g", "a", "e", "c", "d", "i", "h", "f", "b"]);
+  });
+
+  it("groups by project in rank order with unmatched last, and remembers the sort", () => {
+    const groups = groupByProject([
+      win("a", "working", now, "a", { project: null }),
+      win("b", "working", now, "b", { project: "后", projectRank: 2 }),
+      win("c", "idle", null, "c", { project: "先", projectRank: 0 }),
+      win("d", "needsYou", now, "d", { project: "先", projectRank: 0 }),
+    ]);
+    expect(groups.map((g) => [g.project, g.windows.map((x) => x.tty)])).toEqual([["先", ["c", "d"]], ["后", ["b"]], [null, ["a"]]]);
+    expect(readWindowsSort()).toBe("state");
+    writeWindowsSort("project");
+    expect(readWindowsSort()).toBe("project");
   });
 
   it("does not mutate the input and is stable by name for ties", () => {

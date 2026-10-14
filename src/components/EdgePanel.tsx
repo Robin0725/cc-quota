@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
-import { AppWindow, Minus, Plus, PushPin, TerminalWindow, TextAa } from "@phosphor-icons/react";
+import { AppWindow, Minus, Plus, FolderSimple, PushPin, TerminalWindow, TextAa } from "@phosphor-icons/react";
 import { LaunchMenu } from "./LaunchMenu";
 import { EDGE_MAX_FONT, EDGE_MIN_FONT, clampEdgeWidth, edgeBringFront, edgePanelClose, fetchCachedSnapshots, fetchClaudeWindows, fetchProviderDescriptors, fetchQuotaExtras, focusTerminalTab, getAwayMode, getEdgeSettings, getPreferences, listenEdgePanel, listenEdgePin, listenEdgeSide, listenQuotaExtras, listenSnapshots, setAwayMode, setEdgeFont, setEdgeMode, setEdgeWidth, setSubscriptionExpiry } from "../lib/bridge";
 import { clampPercent, isSnapshotDisplayable, quotaTier } from "../lib/format";
 import { dailyQuota, formatBalance, shownRelays, useMinuteNow, windowCountdown } from "../lib/countdown";
 import { ExpiryPicker, SubscriptionChip } from "./Subscription";
 import { copy, normalizeLanguage } from "../lib/i18n";
-import { focusMessage, formatWaitMinutes, isCodexWindow, machineJobsText, showsMinutes, sortWindows, stateText, WINDOWS_POLL_MS } from "../lib/windows";
+import { focusMessage, formatWaitMinutes, groupByProject, isCodexWindow, machineJobsText, readWindowsSort, showsMinutes, sortWindows, stateText, WINDOWS_POLL_MS, writeWindowsSort, type WindowsSort } from "../lib/windows";
 import type { ClaudeWindow, ClaudeWindowState, ClaudeWindowsReport, Language, ProviderDescriptorDto, ProviderSnapshot, QuotaExtras, UsageWindow } from "../types";
 
 /** Matches `edge::SHORTCUT_LABEL` in Rust. */
@@ -232,6 +232,12 @@ export function EdgePanel({ preview }: Props) {
   const [font, setFont] = useState(100);
   const [fontOpen, setFontOpen] = useState(false);
   const [launchOpen, setLaunchOpen] = useState(false);
+  const [sort, setSort] = useState<WindowsSort>(readWindowsSort);
+  const chooseSort = () => {
+    const next: WindowsSort = sort === "state" ? "project" : "state";
+    setSort(next);
+    writeWindowsSort(next);
+  };
   const [left, setLeft] = useState(preview?.left ?? false);
   const [away, setAway] = useState<boolean | null>(preview?.away ?? (preview ? false : null));
   const [awayBusy, setAwayBusy] = useState(false);
@@ -324,6 +330,7 @@ export function EdgePanel({ preview }: Props) {
   }, [preview]);
 
   const sorted = useMemo(() => sortWindows(report.windows), [report.windows]);
+  const groups = useMemo(() => (sort === "project" ? groupByProject(report.windows) : []), [report.windows, sort]);
   const waiting = sorted.filter((item) => item.state === "needsYou").length;
   const machineLine = machineJobsText(report.machine, language);
 
@@ -402,6 +409,25 @@ export function EdgePanel({ preview }: Props) {
   };
 
   const pinLabel = onTop ? t.edgeUnpin : t.edgePin;
+  const renderRow = (item: ClaudeWindow) => {
+          const minutes = showsMinutes(item.state) ? formatWaitMinutes(item.since, nowSeconds, language) : null;
+          return (
+            <button type="button" key={item.tty} className={`ep-row ep-row--${item.state}`} onClick={() => activate(item.tty)}>
+              {item.state === "working" ? <RowLayer look={workingLook} /> : item.state === "external" ? <RowLayer look={externalLook} /> : null}
+              <i className={`ep-dot ep-dot--${item.state}`} aria-hidden="true" />
+              <span className="ep-main">
+                <span className="ep-line">
+                  {isCodexWindow(item) ? <span className="ep-agent">Codex</span> : null}
+                  <strong>{item.name}</strong>
+                  <span className="ep-state">{stateText(item, language)}{minutes ? <b>{minutes}</b> : null}</span>
+                  {item.background > 0 ? <span className="ep-pill">{t.windowsBackground(item.background)}</span> : null}
+                </span>
+                {item.lastPrompt ? <span className="ep-prompt">{item.lastPrompt}</span> : null}
+              </span>
+            </button>
+          );
+          };
+
   const windowLabel = windowed ? t.edgeUnwindow : t.edgeWindow;
   return (
     <main className={`edge-panel${left ? " is-left" : ""} ep-work--${workingLook} ep-ext--${externalLook}${open ? " is-open" : ""}${pinned ? " is-pinned" : ""}${resizing ? " is-resizing" : ""}${preview?.dark ? " edge-panel--dark" : ""}`} aria-label={t.windowsRegion}
@@ -426,6 +452,9 @@ export function EdgePanel({ preview }: Props) {
           })}
         </strong>
         <span className="ep-hint">{windowed ? t.edgeHintWindowed : pinned ? t.edgeHintPinned : t.edgeHint(EDGE_SHORTCUT)}</span>
+        <button type="button" className={`ep-pin ep-sort-toggle${sort === "project" ? " is-on" : ""}`} aria-pressed={sort === "project"} aria-label={sort === "project" ? t.sortByProject : t.sortByState} title={sort === "project" ? t.sortByProject : t.sortByState} onClick={chooseSort}>
+          <FolderSimple size={14} weight={sort === "project" ? "fill" : "regular"} aria-hidden="true" />
+        </button>
         <button type="button" className={`ep-pin ep-launch-toggle${launchOpen ? " is-open" : ""}`} aria-expanded={launchOpen} aria-label={t.launchOpen} title={t.launchOpen} onClick={() => setLaunchOpen((value) => !value)}>
           <Plus size={15} weight="bold" aria-hidden="true" />
         </button>
@@ -455,24 +484,12 @@ export function EdgePanel({ preview }: Props) {
       {launchOpen ? <LaunchMenu language={language} preview={preview ? PREVIEW_LAUNCH : undefined} onDone={(text) => { setLaunchOpen(false); setMessage(text); }} /> : null}
       {message ? <p className="ep-message" role="status">{message}</p> : null}
       <div className="ep-rows">
-        {sorted.length === 0 ? <p className="ep-empty">{t.edgeEmpty}</p> : sorted.map((item) => {
-          const minutes = showsMinutes(item.state) ? formatWaitMinutes(item.since, nowSeconds, language) : null;
-          return (
-            <button type="button" key={item.tty} className={`ep-row ep-row--${item.state}`} onClick={() => activate(item.tty)}>
-              {item.state === "working" ? <RowLayer look={workingLook} /> : item.state === "external" ? <RowLayer look={externalLook} /> : null}
-              <i className={`ep-dot ep-dot--${item.state}`} aria-hidden="true" />
-              <span className="ep-main">
-                <span className="ep-line">
-                  {isCodexWindow(item) ? <span className="ep-agent">Codex</span> : null}
-                  <strong>{item.name}</strong>
-                  <span className="ep-state">{stateText(item, language)}{minutes ? <b>{minutes}</b> : null}</span>
-                  {item.background > 0 ? <span className="ep-pill">{t.windowsBackground(item.background)}</span> : null}
-                </span>
-                {item.lastPrompt ? <span className="ep-prompt">{item.lastPrompt}</span> : null}
-              </span>
-            </button>
-          );
-        })}
+        {sorted.length === 0 ? <p className="ep-empty">{t.edgeEmpty}</p> : sort === "project" ? groups.map((group) => (
+          <section key={group.project ?? "-other"} className="ep-group" aria-label={group.project ?? t.sortOther}>
+            <h3 className="ep-group-head"><span>{group.project ?? t.sortOther}</span><small>{group.windows.length}</small></h3>
+            {group.windows.map(renderRow)}
+          </section>
+        )) : sorted.map(renderRow)}
       </div>
       {machineLine ? <footer className="ep-footer">{machineLine}</footer> : null}
     </main>

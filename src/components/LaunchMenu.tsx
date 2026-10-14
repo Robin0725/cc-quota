@@ -14,7 +14,7 @@ function writeLast(id: string) {
 
 /**
  * The sidebar's "＋" (user 10-14), the desktop twin of the phone's 开窗口: pick a project, then a
- * line (or just chat) and Claude or Codex. Paused lines stay listed but dimmed, at the bottom.
+ * line and Claude or Codex. Paused lines stay listed but dimmed, at the bottom.
  */
 export function LaunchMenu({ language, onDone, preview }: { language: Language; onDone: (message: string | null) => void; preview?: LaunchProject[] }) {
   const t = copy[language];
@@ -36,7 +36,7 @@ export function LaunchMenu({ language, onDone, preview }: { language: Language; 
 
   const open = (line: string, codex: boolean) => {
     if (busy) return;
-    const what = `${project.id}·${line || t.launchChat}（${codex ? "Codex" : "Claude"}）`;
+    const what = `${project.id}·${line}（${codex ? "Codex" : "Claude"}）`;
     if (preview) { onDone(t.launchStarted(what)); return; }
     setBusy(true);
     void launchWindow(project.id, line, codex)
@@ -62,8 +62,9 @@ export function LaunchMenu({ language, onDone, preview }: { language: Language; 
         ))}
       </div>
       <div className="ep-launch-lines">
-        {row("-chat", t.launchChat, "")}
-        {project.menu ? lines.map((line) => row(line.name, line.name, line.name, line.paused, line.color)) : null}
+        {project.menu && lines.length > 0
+          ? lines.map((line) => row(line.name, line.name, line.name, line.paused, line.color))
+          : <p className="ep-launch-empty">{t.launchNoLines}</p>}
       </div>
     </div>
   );
