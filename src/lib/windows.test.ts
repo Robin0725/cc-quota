@@ -2,7 +2,7 @@
 
 import { afterEach, describe, expect, it } from "vitest";
 import { mockClaudeWindows } from "./bridge";
-import { groupByProject, readWindowsSort, writeWindowsSort, clampStripSize, compactWindowSize, dotsPerRow, focusMessage, formatWaitMinutes, listRowCount, machineJobsText, orbBoxSize, readOrbSize, readStripSize, readWindowsMode, shortStateText, sortWindows, stripLayout, windowLabel, windowsSummary, WINDOWS_MODE_KEY, STRIP_SIZE_KEY, writeOrbSize, writeStripSize, writeWindowsMode } from "./windows";
+import { DURATION_TIERS, durationTier, edgeModeOf, formatRunTime, groupByProject, isLongRunning, nextEdgeMode, readWindowsSort, writeWindowsSort, clampStripSize, compactWindowSize, dotsPerRow, focusMessage, formatWaitMinutes, listRowCount, machineJobsText, orbBoxSize, readOrbSize, readStripSize, readWindowsMode, shortStateText, sortWindows, stripLayout, windowLabel, windowsSummary, WINDOWS_MODE_KEY, STRIP_SIZE_KEY, writeOrbSize, writeStripSize, writeWindowsMode } from "./windows";
 import type { ClaudeWindow } from "../types";
 
 const now = 1_790_000_000;
@@ -11,7 +11,7 @@ const win = (tty: string, state: ClaudeWindow["state"], since: number | null, na
 describe("Claude windows", () => {
   afterEach(() => window.localStorage.clear());
 
-  it("sorts 空闲 → 等你 → 等批准 → 等外援 → 干活, longest wait first within a state", () => {
+  it("sorts 等你 → 要批准 → 空闲 → 等外援 → 干活, longest wait first within a state", () => {
     const sorted = sortWindows([
       win("a", "idle", null, "甲"),
       win("b", "working", now - 60),
@@ -23,7 +23,7 @@ describe("Claude windows", () => {
       win("h", "external", now - 5, "h", { external: "出图" }),
       win("i", "external", now - 50, "i", { external: "Unity" }),
     ]);
-    expect(sorted.map((item) => item.tty)).toEqual(["g", "a", "e", "c", "d", "i", "h", "f", "b"]);
+    expect(sorted.map((item) => item.tty)).toEqual(["e", "c", "d", "g", "a", "i", "h", "f", "b"]);
   });
 
   it("groups by project in rank order with unmatched last, and remembers the sort", () => {
@@ -33,7 +33,7 @@ describe("Claude windows", () => {
       win("c", "idle", null, "c", { project: "先", projectRank: 0 }),
       win("d", "needsYou", now, "d", { project: "先", projectRank: 0 }),
     ]);
-    expect(groups.map((g) => [g.project, g.windows.map((x) => x.tty)])).toEqual([["先", ["c", "d"]], ["后", ["b"]], [null, ["a"]]]);
+    expect(groups.map((g) => [g.project, g.windows.map((x) => x.tty)])).toEqual([["先", ["d", "c"]], ["后", ["b"]], [null, ["a"]]]);
     expect(readWindowsSort()).toBe("state");
     writeWindowsSort("project");
     expect(readWindowsSort()).toBe("project");
@@ -119,5 +119,49 @@ describe("Claude windows", () => {
     expect(focusMessage("denied", "zh-CN")).toBe("需允许控制终端");
     expect(focusMessage("notfound", "en")).toBe("Not a Terminal tab");
     expect(focusMessage("failed", "zh-CN")).toBe("切换失败");
+  });
+});
+
+describe("run-time emphasis", () => {
+  const min = (m: number) => now - m * 60;
+  it("tiers start at 15 / 30 / 60 / 120 minutes", () => {
+    expect(DURATION_TIERS.map((item) => item.minutes)).toEqual([15, 30, 60, 120]);
+    const tier = (m: number, state: ClaudeWindow["state"] = "working") => durationTier(state, min(m), now);
+    expect([0, 14, 15, 29, 30, 59, 60, 119, 120, 600].map((m) => tier(m))).toEqual([0, 0, 1, 1, 2, 2, 3, 3, 4, 4]);
+    expect(durationTier("working", now - 15 * 60 + 1, now)).toBe(0);
+  });
+  it("applies to the four busy states only", () => {
+    for (const state of ["working", "external", "needsYou", "approval"] as const) expect(durationTier(state, min(200), now)).toBe(4);
+    expect(durationTier("idle", min(200), now)).toBe(0);
+    expect(durationTier("working", null, now)).toBe(0);
+  });
+  it("tints get denser with each tier, on both themes", () => {
+    for (const key of ["light", "dark"] as const) {
+      const alphas = DURATION_TIERS.map((item) => item[key]);
+      expect([...alphas].sort((a, b) => a - b)).toEqual(alphas);
+      expect(alphas[alphas.length - 1]).toBeLessThanOrEqual(0.3);
+    }
+  });
+  it("formats 47分 / 1时20分 / 12时, amber from one hour", () => {
+    expect(formatRunTime(min(47), now, "zh-CN")).toBe("47分");
+    expect(formatRunTime(min(59), now, "zh-CN")).toBe("59分");
+    expect(formatRunTime(min(60), now, "zh-CN")).toBe("1时");
+    expect(formatRunTime(min(80), now, "zh-CN")).toBe("1时20分");
+    expect(formatRunTime(min(9 * 60 + 59), now, "zh-CN")).toBe("9时59分");
+    expect(formatRunTime(min(10 * 60 + 30), now, "zh-CN")).toBe("10时");
+    expect(formatRunTime(min(12 * 60), now, "zh-CN")).toBe("12时");
+    expect(formatRunTime(min(80), now, "en")).toBe("1h20m");
+    expect(formatRunTime(null, now, "zh-CN")).toBeNull();
+    expect(isLongRunning("working", min(59), now)).toBe(false);
+    expect(isLongRunning("working", min(60), now)).toBe(true);
+    expect(isLongRunning("idle", min(600), now)).toBe(false);
+  });
+  it("sidebar mode cycles slide → pin → window → slide", () => {
+    expect(edgeModeOf(false, false)).toBe("slide");
+    expect(edgeModeOf(true, false)).toBe("pin");
+    expect(edgeModeOf(true, true)).toBe("window");
+    expect(nextEdgeMode("slide")).toBe("pin");
+    expect(nextEdgeMode("pin")).toBe("window");
+    expect(nextEdgeMode("window")).toBe("slide");
   });
 });

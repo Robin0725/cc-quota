@@ -1,7 +1,7 @@
 import { useState } from "react";
 import originalOrbReference from "../../docs/images/quota-orb.png";
 import type { CSSProperties } from "react";
-import { BASE_PANEL_HEIGHT, mockClaudeWindows, mockClaudeWindowsReport, mockMachineStatus, mockMachineStatusAlert, mockProviderDescriptors, mockProviderSnapshots, mockQuotaExtras } from "../lib/bridge";
+import { BASE_PANEL_HEIGHT, mockClaudeWindows, mockClaudeWindowsReport, mockDurationWindows, mockMachineStatus, mockMachineStatusAlert, mockProviderDescriptors, mockProviderSnapshots, mockQuotaExtras } from "../lib/bridge";
 import { machineSectionHeight, orbBadge } from "../lib/machine";
 import { compactWindowSize, orbBoxSize, stripLayout, type OrbSize, type StripSize, type WindowsMode } from "../lib/windows";
 import type { ClaudeWindow, Language, MachineJobs, MachineStatus, ProviderSnapshot } from "../types";
@@ -85,10 +85,10 @@ function CompactPreview({ state, snapshot, machine }: { state: WindowPreview; sn
   );
 }
 
-const edgeStates: Array<{ value: string; label: string; dark?: boolean; empty?: boolean; message?: string; pinned?: boolean; away?: boolean }> = [
-  { value: "edge", label: "边栏·浅色" },
+const edgeStates: Array<{ value: string; label: string; dark?: boolean; empty?: boolean; message?: string; pinned?: boolean; away?: boolean; tiers?: boolean }> = [
+  { value: "edge", label: "边栏·浅色", tiers: true },
   { value: "edge-pinned-away", label: "边栏·固定+外出", pinned: true, away: true },
-  { value: "edge-dark", label: "边栏·深色", dark: true },
+  { value: "edge-dark", label: "边栏·深色", dark: true, tiers: true },
   { value: "edge-empty", label: "边栏·没窗口", empty: true },
   { value: "edge-denied", label: "边栏·没授权", message: "需允许控制终端" },
 ];
@@ -141,7 +141,7 @@ export function DesignPlayground() {
   const preview = edgeState
     ? (
       <div className={`design-edge-frame${edgeState.dark ? " design-edge-frame--dark" : ""}`}>
-        <EdgePanel key={edgeState.value} preview={{ left: search.has("left"), report: edgeState.empty ? { windows: [], machine: { unity: 0, codex: 0 } } : mockClaudeWindowsReport(), nowSeconds: Math.floor(Date.now() / 1000), dark: edgeState.dark, message: edgeState.message, pinned: edgeState.pinned, away: edgeState.away, quota: { snapshots: mockProviderSnapshots(), extras, descriptors: mockProviderDescriptors() }, quotaLook: (search.get("ql") as QuotaLook | null) ?? undefined, workingLook: (search.get("wl") as WorkingLook | null) ?? undefined, externalLook: (search.get("xl") as WorkingLook | null) ?? undefined }} />
+        <EdgePanel key={edgeState.value} preview={{ left: search.has("left"), report: edgeState.empty ? { windows: [], machine: { unity: 0, codex: 0 } } : edgeState.tiers ? { ...mockClaudeWindowsReport(), windows: [...mockClaudeWindowsReport().windows, ...mockDurationWindows()] } : mockClaudeWindowsReport(), nowSeconds: Math.floor(Date.now() / 1000), dark: edgeState.dark, message: edgeState.message, pinned: edgeState.pinned, away: edgeState.away, quota: { snapshots: mockProviderSnapshots(), extras, descriptors: mockProviderDescriptors() }, quotaLook: (search.get("ql") as QuotaLook | null) ?? undefined, workingLook: (search.get("wl") as WorkingLook | null) ?? undefined, externalLook: (search.get("xl") as WorkingLook | null) ?? undefined }} />
       </div>
     )
     : windowState

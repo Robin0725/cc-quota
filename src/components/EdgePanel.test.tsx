@@ -17,8 +17,9 @@ describe("EdgePanel", () => {
     expect([...counts.querySelectorAll(".ep-count")].map((item) => [item.className.replace("ep-count", "").trim(), item.textContent])).toEqual([["", "9"], ["ep-count--needsYou", "2"], ["ep-count--approval", "1"], ["ep-count--external", "2"], ["ep-count--working", "2"]]);
     const rows = [...container.querySelectorAll(".ep-row")];
     expect(rows).toHaveLength(9);
-    expect(rows[0].querySelector("strong")?.textContent).toBe("灵龟庄园");
-    expect(rows[2].querySelector("strong")?.textContent).toBe("战斗");
+    expect(rows[0].querySelector("strong")?.textContent).toBe("战斗");
+    expect(rows[2].querySelector("strong")?.textContent).toBe("宫殿");
+    expect(rows[3].querySelector("strong")?.textContent).toBe("灵龟庄园");
     expect(rows[5].querySelector(".ep-state")?.textContent).toBe("等外援·出图14分");
     expect(rows[5].querySelector(".ep-pill")?.textContent).toBe("后台 4");
     expect(rows[5].querySelector(".ep-prompt")?.textContent).toBe("第三段地面贴图重画，照 N2 的水彩");
@@ -63,22 +64,43 @@ describe("EdgePanel sidebar controls", () => {
 
   it("switches between slide, pinned on top and ordinary window, and changes the hint", () => {
     const { container } = render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now }} />);
-    const pin = container.querySelector(".ep-mode-pin")!;
-    const win = container.querySelector(".ep-mode-window")!;
-    expect(pin.getAttribute("aria-pressed")).toBe("false");
-    expect(win.getAttribute("aria-pressed")).toBe("false");
+    const button = container.querySelector(".ep-mode")!;
+    expect(container.querySelectorAll(".ep-mode")).toHaveLength(1);
+    expect(button.getAttribute("data-mode")).toBe("slide");
+    expect(button.getAttribute("aria-label")).toBe("现在：滑出，点一下换成置顶");
     expect(container.querySelector(".ep-hint")?.textContent).toBe("⌃⌥⌘T 开关 · Esc 收起");
-    fireEvent.click(pin);
-    expect(pin.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(button);
+    expect(button.getAttribute("data-mode")).toBe("pin");
+    expect(button.getAttribute("title")).toBe("现在：置顶，点一下换成普通窗口");
     expect(container.querySelector(".edge-panel")?.className).toContain("is-pinned");
     expect(container.querySelector(".ep-hint")?.textContent).toBe("已固定在最上层");
-    fireEvent.click(win);
-    expect(win.getAttribute("aria-pressed")).toBe("true");
-    expect(pin.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(button);
+    expect(button.getAttribute("data-mode")).toBe("window");
+    expect(button.getAttribute("aria-label")).toBe("现在：普通窗口，点一下换成滑出");
     expect(container.querySelector(".ep-hint")?.textContent).toBe("普通窗口");
-    fireEvent.click(win);
-    expect(win.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(button);
+    expect(button.getAttribute("data-mode")).toBe("slide");
     expect(container.querySelector(".edge-panel")?.className).not.toContain("is-pinned");
+  });
+
+  it("rows tint by how long they have run and show the amber time after an hour", () => {
+    const base = { pid: 1, background: 0, external: null, lastPrompt: null };
+    const report = { machine: { unity: 0, codex: 0 }, windows: [
+      { ...base, tty: "a", name: "甲", state: "working" as const, since: now - 5 * 60 },
+      { ...base, tty: "b", name: "乙", state: "needsYou" as const, since: now - 40 * 60 },
+      { ...base, tty: "c", name: "丙", state: "external" as const, since: now - 150 * 60 },
+      { ...base, tty: "d", name: "丁", state: "idle" as const, since: now - 150 * 60 },
+    ] };
+    const { container } = render(<EdgePanel preview={{ report, nowSeconds: now }} />);
+    const byName = (name: string) => [...container.querySelectorAll<HTMLElement>(".ep-row")].find((row) => row.querySelector("strong")?.textContent === name)!;
+    expect(byName("甲").className).not.toContain("tier");
+    expect(byName("乙").className).toContain("ep-row--tier-2");
+    expect(byName("丙").className).toContain("ep-row--tier-4");
+    expect(byName("丁").className).not.toContain("tier");
+    expect(byName("丁").querySelector(".ep-state b")).toBeNull();
+    expect(byName("丙").querySelector(".ep-state b")?.textContent).toBe("2时30分");
+    expect(byName("丙").querySelector(".ep-state b")?.className).toBe("ep-long");
+    expect(byName("乙").querySelector(".ep-state b")?.className).toBe("");
   });
 
   it("＋ lists project lines, paused ones last, and closes after opening one", () => {
@@ -104,12 +126,12 @@ describe("EdgePanel sidebar controls", () => {
     window.localStorage.clear();
     const { container, unmount } = render(<EdgePanel preview={{ report, nowSeconds: now }} />);
     expect(container.querySelectorAll(".ep-group")).toHaveLength(0);
-    // By state (default): idle first.
-    expect([...container.querySelectorAll(".ep-row strong")].map((n) => n.textContent)).toEqual(["甲", "丙", "散", "乙"]);
+    // By state (default): 等你, then idle, then work.
+    expect([...container.querySelectorAll(".ep-row strong")].map((n) => n.textContent)).toEqual(["丙", "甲", "散", "乙"]);
     fireEvent.click(container.querySelector(".ep-sort-toggle")!);
     const heads = [...container.querySelectorAll(".ep-group-head")].map((n) => n.textContent);
     expect(heads).toEqual(["不渡2", "僵尸列车1", "其他1"]);
-    expect([...container.querySelectorAll(".ep-row strong")].map((n) => n.textContent)).toEqual(["甲", "丙", "乙", "散"]);
+    expect([...container.querySelectorAll(".ep-row strong")].map((n) => n.textContent)).toEqual(["丙", "甲", "乙", "散"]);
     expect(window.localStorage.getItem("cc-quota:windows-sort")).toBe("project");
     unmount();
     const again = render(<EdgePanel preview={{ report, nowSeconds: now }} />);

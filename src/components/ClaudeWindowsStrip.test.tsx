@@ -48,18 +48,19 @@ describe("ClaudeWindowsStrip", () => {
     const { container } = render(<ClaudeWindowsStrip {...base({ onActivate })} />);
     const dots = [...container.querySelectorAll<HTMLButtonElement>(".cw-dot")];
     expect(dots).toHaveLength(9);
-    expect(dots[0].className).toContain("cw-dot-mark--idle");
-    expect(dots[1].className).toContain("cw-dot-mark--idle");
-    expect(dots[2].className).toContain("cw-dot-mark--needsYou");
-    expect(dots[2].getAttribute("title")).toBe("战斗 · 等你 · 11分");
+    expect(dots[0].className).toContain("cw-dot-mark--needsYou");
+    expect(dots[0].getAttribute("title")).toBe("战斗 · 等你 · 11分");
+    expect(dots[2].className).toContain("cw-dot-mark--approval");
+    expect(dots[3].className).toContain("cw-dot-mark--idle");
+    expect(dots[4].className).toContain("cw-dot-mark--idle");
     expect(dots[5].className).toContain("cw-dot-mark--external");
     expect(dots[5].querySelector(".cw-dot-count")?.textContent).toBe("4");
     expect(dots[8].className).toContain("cw-dot-mark--working");
     expect(container.querySelector(".cw-caption")?.textContent).toBe("等你 2");
     expect(container.querySelector(".cw-machine")?.textContent).toBe("全机后台：Unity 1 · Codex 2");
-    fireEvent.mouseEnter(dots[3]);
+    fireEvent.mouseEnter(dots[1]);
     expect(container.querySelector(".cw-caption")?.textContent).toBe("总装 · 等你 · 3分 · 后台 2");
-    fireEvent.click(dots[3]);
+    fireEvent.click(dots[1]);
     expect(onActivate).toHaveBeenCalledWith("ttys007");
     expect(container.querySelector(".cw-strip")?.getAttribute("data-hit-region")).toBe("true");
   });
@@ -69,9 +70,9 @@ describe("ClaudeWindowsStrip", () => {
     const { container, rerender } = render(<ClaudeWindowsStrip {...base({ mode: "list", onIdleOpenChange })} />);
     const rows = container.querySelectorAll(".cw-row");
     expect(rows).toHaveLength(8);
-    // Idle windows sit at the top, folded into one row.
-    expect(rows[0].className).toContain("cw-row--idle-group");
-    expect(rows[1].textContent).toBe("战斗等你11分");
+    // Idle windows fold into one row, third in line: after 等你 and 要批准.
+    expect(rows[0].textContent).toBe("战斗等你11分");
+    expect(rows[3].className).toContain("cw-row--idle-group");
     expect(rows[4].textContent).toBe("夜巡出图14分后台 4");
     expect(rows[6].textContent).toBe("特效干活1小时后台 1");
     const group = container.querySelector<HTMLButtonElement>(".cw-row--idle-group")!;
@@ -81,8 +82,8 @@ describe("ClaudeWindowsStrip", () => {
     rerender(<ClaudeWindowsStrip {...base({ mode: "list", idleOpen: true })} />);
     const opened = [...container.querySelectorAll(".cw-row")];
     expect(opened).toHaveLength(10);
-    expect(opened[1].className).toContain("cw-row--idle");
-    expect(opened[3].textContent).toBe("战斗等你11分");
+    expect(opened[4].className).toContain("cw-row--idle");
+    expect(opened[0].textContent).toBe("战斗等你11分");
   });
 
   it("the toggle switches modes and a message overrides the caption", () => {

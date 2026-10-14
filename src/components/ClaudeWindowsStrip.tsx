@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { copy } from "../lib/i18n";
-import { clampStripSize, formatWaitMinutes, isCodexWindow, machineJobsText, shortStateText, showsMinutes, sortWindows, windowLabel, windowsSummary, type StripLayout, type StripSize, type WindowsMode } from "../lib/windows";
+import { clampStripSize, isBeforeIdle, formatWaitMinutes, isCodexWindow, machineJobsText, shortStateText, showsMinutes, sortWindows, windowLabel, windowsSummary, type StripLayout, type StripSize, type WindowsMode } from "../lib/windows";
 import type { ClaudeWindow, Language, MachineJobs } from "../types";
 
 interface Props {
@@ -55,7 +55,8 @@ export function ClaudeWindowsStrip({ windows, machine, nowSeconds, language, mod
   const t = copy[language];
   const [hovered, setHovered] = useState<string | null>(initialHovered);
   const sorted = useMemo(() => sortWindows(windows), [windows]);
-  const busy = sorted.filter((item) => item.state !== "idle");
+  const before = sorted.filter((item) => item.state !== "idle" && isBeforeIdle(item.state));
+  const after = sorted.filter((item) => item.state !== "idle" && !isBeforeIdle(item.state));
   const idle = sorted.filter((item) => item.state === "idle");
   const hoveredWindow = hovered ? sorted.find((item) => item.tty === hovered) ?? null : null;
   const machineLine = machineJobsText(machine, language);
@@ -159,6 +160,7 @@ export function ClaudeWindowsStrip({ windows, machine, nowSeconds, language, mod
           </div>
         ) : (
           <div className="cw-list">
+            {before.map(row)}
             {idle.length > 0 ? (
               <button type="button" className="cw-row cw-row--idle-group" aria-expanded={idleOpen} onClick={() => onIdleOpenChange(!idleOpen)}>
                 <i className="cw-dot-mark cw-dot-mark--idle" aria-hidden="true" />
@@ -167,7 +169,7 @@ export function ClaudeWindowsStrip({ windows, machine, nowSeconds, language, mod
               </button>
             ) : null}
             {idleOpen ? idle.map(row) : null}
-            {busy.map(row)}
+            {after.map(row)}
           </div>
         )}
       </div>

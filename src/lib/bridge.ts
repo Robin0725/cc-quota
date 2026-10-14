@@ -382,6 +382,21 @@ export const mockClaudeWindows = (now = nowSeconds()): ClaudeWindow[] => mockWin
   lastPrompt: seed.lastPrompt ?? null,
 }));
 
+/** Designer-only samples of every tint tier: each busy state at 5 / 20 / 40 min, 1h20 and 2h30. */
+const DURATION_SAMPLE_MINUTES = [5, 20, 40, 80, 150];
+export const mockDurationWindows = (now = nowSeconds()): ClaudeWindow[] =>
+  (["needsYou", "approval", "external", "working"] as const).flatMap((state) =>
+    DURATION_SAMPLE_MINUTES.map((minutes, index) => ({
+      tty: `sample-${state}-${minutes}`,
+      pid: 5000 + index,
+      name: `样本·${minutes}分`,
+      state,
+      since: now - minutes * 60,
+      background: 0,
+      external: state === "external" ? "出图" : null,
+      lastPrompt: null,
+    })));
+
 export const mockClaudeWindowsReport = (now = nowSeconds()): ClaudeWindowsReport => ({
   windows: mockClaudeWindows(now),
   machine: { unity: 1, codex: 2 },

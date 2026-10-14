@@ -777,3 +777,18 @@ button.sub-chip--critical:hover { background: #ad2a1a; }
 .edge-panel.is-left.is-open { transform: none; }
 .edge-panel.is-left .ep-resize { left: auto; right: 0; }
 .edge-panel.is-left .ep-resize::after { left: auto; right: 2px; }
+
+/* ── Run-time emphasis (user 10-14, plan B): the longer a row has run, the denser its tint, plus an amber time after 1h.
+   Tiers live in DURATION_TIERS (windows.ts); the tint is a background-image layer so hover still shows beneath it
+   and the drifting glow (an absolute child) paints on top. */
+.ep-row[class*="ep-row--tier-"] { --dur-color: #2f6fed; --dur-alpha: var(--dur-a, 0%); background-image: linear-gradient(color-mix(in srgb, var(--dur-color) var(--dur-alpha), transparent), color-mix(in srgb, var(--dur-color) var(--dur-alpha), transparent)); }
+.ep-row--needsYou[class*="ep-row--tier-"] { --dur-color: #d92d1c; }
+.ep-row--approval[class*="ep-row--tier-"] { --dur-color: #f07a10; }
+.ep-row--external[class*="ep-row--tier-"] { --dur-color: #8b5cf6; }
+.ep-row--working[class*="ep-row--tier-"] { --dur-color: #2f6fed; }
+@media (prefers-color-scheme: dark) { .ep-row[class*="ep-row--tier-"] { --dur-alpha: var(--dur-a-dark, 0%); } }
+.edge-panel.edge-panel--dark .ep-row[class*="ep-row--tier-"] { --dur-alpha: var(--dur-a-dark, 0%); }
+.ep-row .ep-state b { font-variant-numeric: tabular-nums; }
+.ep-row .ep-state b.ep-long { color: #b0700c; font-weight: 700; }
+@media (prefers-color-scheme: dark) { .ep-row .ep-state b.ep-long { color: #f0b04a; } }
+.edge-panel.edge-panel--dark .ep-row .ep-state b.ep-long { color: #f0b04a; }

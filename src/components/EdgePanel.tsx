@@ -7,7 +7,7 @@ import { clampPercent, isSnapshotDisplayable, quotaTier } from "../lib/format";
 import { dailyQuota, formatBalance, shownRelays, useMinuteNow, windowCountdown } from "../lib/countdown";
 import { ExpiryPicker, SubscriptionChip } from "./Subscription";
 import { copy, normalizeLanguage } from "../lib/i18n";
-import { focusMessage, formatWaitMinutes, groupByProject, isCodexWindow, machineJobsText, readWindowsSort, showsMinutes, sortWindows, stateText, WINDOWS_POLL_MS, writeWindowsSort, type WindowsSort } from "../lib/windows";
+import { DURATION_TIERS, durationTier, edgeModeOf, focusMessage, formatRunTime, groupByProject, isLongRunning, nextEdgeMode, showsDuration, isCodexWindow, machineJobsText, readWindowsSort, sortWindows, stateText, WINDOWS_POLL_MS, writeWindowsSort, type WindowsSort } from "../lib/windows";
 import type { ClaudeWindow, ClaudeWindowState, ClaudeWindowsReport, Language, ProviderDescriptorDto, ProviderSnapshot, QuotaExtras, UsageWindow } from "../types";
 
 /** Matches `edge::SHORTCUT_LABEL` in Rust. */
@@ -354,9 +354,11 @@ export function EdgePanel({ preview }: Props) {
       .then((value) => { setPinned(value.pinned); setWindowed(value.windowed); })
       .catch(() => { setPinned(before.pinned); setWindowed(before.windowed); });
   };
-  const onTop = pinned && !windowed;
-  const togglePin = () => chooseMode(!onTop, false);
-  const toggleWindow = () => chooseMode(!windowed, !windowed);
+  const mode = edgeModeOf(pinned, windowed);
+  const cycleMode = () => {
+    const next = nextEdgeMode(mode);
+    chooseMode(next !== "slide", next === "window");
+  };
 
   const changeFont = (delta: number) => {
     const next = Math.min(EDGE_MAX_FONT, Math.max(EDGE_MIN_FONT, font + delta));
@@ -408,18 +410,21 @@ export function EdgePanel({ preview }: Props) {
     if (!preview) void setEdgeWidth(state.width, true).catch(() => undefined);
   };
 
-  const pinLabel = onTop ? t.edgeUnpin : t.edgePin;
+  const modeLabel = t.edgeModeLabel(t.edgeModeName[mode], t.edgeModeName[nextEdgeMode(mode)]);
   const renderRow = (item: ClaudeWindow) => {
-          const minutes = showsMinutes(item.state) ? formatWaitMinutes(item.since, nowSeconds, language) : null;
+          const minutes = showsDuration(item.state) ? formatRunTime(item.since, nowSeconds, language) : null;
+          const tier = durationTier(item.state, item.since, nowSeconds);
+          const tint = tier > 0 ? DURATION_TIERS[tier - 1] : null;
+          const tintStyle = tint ? ({ "--dur-a": `${Math.round(tint.light * 100)}%`, "--dur-a-dark": `${Math.round(tint.dark * 100)}%` } as CSSProperties) : undefined;
           return (
-            <button type="button" key={item.tty} className={`ep-row ep-row--${item.state}`} onClick={() => activate(item.tty)}>
+            <button type="button" key={item.tty} className={`ep-row ep-row--${item.state}${tint ? ` ep-row--tier-${tier}` : ""}`} style={tintStyle} onClick={() => activate(item.tty)}>
               {item.state === "working" ? <RowLayer look={workingLook} /> : item.state === "external" ? <RowLayer look={externalLook} /> : null}
               <i className={`ep-dot ep-dot--${item.state}`} aria-hidden="true" />
               <span className="ep-main">
                 <span className="ep-line">
                   {isCodexWindow(item) ? <span className="ep-agent">Codex</span> : null}
                   <strong>{item.name}</strong>
-                  <span className="ep-state">{stateText(item, language)}{minutes ? <b>{minutes}</b> : null}</span>
+                  <span className="ep-state">{stateText(item, language)}{minutes ? <b className={isLongRunning(item.state, item.since, nowSeconds) ? "ep-long" : undefined}>{minutes}</b> : null}</span>
                   {item.background > 0 ? <span className="ep-pill">{t.windowsBackground(item.background)}</span> : null}
                 </span>
                 {item.lastPrompt ? <span className="ep-prompt">{item.lastPrompt}</span> : null}
@@ -428,7 +433,6 @@ export function EdgePanel({ preview }: Props) {
           );
           };
 
-  const windowLabel = windowed ? t.edgeUnwindow : t.edgeWindow;
   return (
     <main className={`edge-panel${left ? " is-left" : ""} ep-work--${workingLook} ep-ext--${externalLook}${open ? " is-open" : ""}${pinned ? " is-pinned" : ""}${resizing ? " is-resizing" : ""}${preview?.dark ? " edge-panel--dark" : ""}`} aria-label={t.windowsRegion}
       onPointerDownCapture={windowed && !preview ? () => void edgeBringFront().catch(() => undefined) : undefined}>
@@ -461,11 +465,8 @@ export function EdgePanel({ preview }: Props) {
         <button type="button" className={`ep-pin ep-font-toggle${fontOpen ? " is-open" : ""}`} aria-expanded={fontOpen} aria-label={t.edgeFont} title={t.edgeFont} onClick={() => setFontOpen((value) => !value)}>
           <TextAa size={15} weight="bold" aria-hidden="true" />
         </button>
-        <button type="button" className={`ep-pin ep-mode-window${windowed ? " is-on" : ""}`} aria-pressed={windowed} aria-label={windowLabel} title={windowLabel} onClick={toggleWindow}>
-          <AppWindow size={14} weight={windowed ? "fill" : "regular"} aria-hidden="true" />
-        </button>
-        <button type="button" className={`ep-pin ep-mode-pin${onTop ? " is-on" : ""}`} aria-pressed={onTop} aria-label={pinLabel} title={pinLabel} onClick={togglePin}>
-          <PushPin size={14} weight={onTop ? "fill" : "regular"} aria-hidden="true" />
+        <button type="button" className={`ep-pin ep-mode ep-mode--${mode}${mode === "slide" ? "" : " is-on"}`} aria-label={modeLabel} title={modeLabel} data-mode={mode} onClick={cycleMode}>
+          {mode === "window" ? <AppWindow size={14} weight="fill" aria-hidden="true" /> : <PushPin size={14} weight={mode === "pin" ? "fill" : "regular"} aria-hidden="true" />}
         </button>
       </header>
       {fontOpen ? (

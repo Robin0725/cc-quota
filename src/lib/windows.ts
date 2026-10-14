@@ -16,8 +16,8 @@ export const STRIP_SIZE_KEY = "cc-quota:strip-size";
 export const WINDOWS_SORT_KEY = "cc-quota:windows-sort";
 export const WINDOWS_POLL_MS = 2_000;
 
-/** Idle windows (free to take a new job) come first, then the most urgent: the user is blocking these, then permission prompts, then external jobs. */
-const STATE_RANK: Record<ClaudeWindowState, number> = { idle: 0, needsYou: 1, approval: 2, external: 3, working: 4 };
+/** Order (user 10-14): waiting on you, permission prompts, then idle (free to take a job), external jobs, and plain work last. */
+const STATE_RANK: Record<ClaudeWindowState, number> = { needsYou: 0, approval: 1, idle: 2, external: 3, working: 4 };
 export const STATE_ORDER: ClaudeWindowState[] = ["needsYou", "approval", "external", "working", "idle"];
 
 /**
@@ -44,6 +44,63 @@ export function formatWaitMinutes(since: number | null, nowSeconds: number, lang
   if (minutes < 60) return language === "en" ? `${minutes}m` : `${minutes}分`;
   const hours = Math.floor(minutes / 60);
   return language === "en" ? `${hours}h` : `${hours}小时`;
+}
+
+/** Sidebar placement: slides out on hover, pinned on top, or an ordinary window. One button cycles them. */
+export type EdgeMode = "slide" | "pin" | "window";
+export function edgeModeOf(pinned: boolean, windowed: boolean): EdgeMode {
+  return !pinned ? "slide" : windowed ? "window" : "pin";
+}
+export function nextEdgeMode(mode: EdgeMode): EdgeMode {
+  return mode === "slide" ? "pin" : mode === "pin" ? "window" : "slide";
+}
+
+/** Which side of the idle fold a state sits on: rows ranked before idle, and the rest. */
+export function isBeforeIdle(state: ClaudeWindowState): boolean {
+  return STATE_RANK[state] < STATE_RANK.idle;
+}
+
+/**
+ * The longer a window has been in a state, the denser its row tint. Tier 0 (under the first
+ * threshold) has none. Edit this table to retune: `minutes` = where the tier starts, `alpha` =
+ * tint strength on a light / dark panel (the colour is the state's own).
+ */
+export const DURATION_TIERS: ReadonlyArray<{ minutes: number; light: number; dark: number }> = [
+  { minutes: 15, light: 0.06, dark: 0.1 },
+  { minutes: 30, light: 0.1, dark: 0.16 },
+  { minutes: 60, light: 0.15, dark: 0.22 },
+  { minutes: 120, light: 0.21, dark: 0.29 },
+];
+/** From this many minutes on, the duration text turns amber. */
+export const DURATION_AMBER_MINUTES = 60;
+
+/** States whose rows get the duration tint and text; idle shows neither. */
+export function showsDuration(state: ClaudeWindowState): boolean {
+  return state !== "idle";
+}
+
+/** 0 = no tint, 1..DURATION_TIERS.length = deeper and deeper. */
+export function durationTier(state: ClaudeWindowState, since: number | null, nowSeconds: number): number {
+  if (!showsDuration(state) || since === null) return 0;
+  const minutes = Math.max(0, Math.floor((nowSeconds - since) / 60));
+  let tier = 0;
+  DURATION_TIERS.forEach((item, index) => { if (minutes >= item.minutes) tier = index + 1; });
+  return tier;
+}
+
+export function isLongRunning(state: ClaudeWindowState, since: number | null, nowSeconds: number): boolean {
+  return showsDuration(state) && since !== null && nowSeconds - since >= DURATION_AMBER_MINUTES * 60;
+}
+
+/** Row-end duration: "47分", "1时20分", "12时" (10 hours and up drop the minutes). */
+export function formatRunTime(since: number | null, nowSeconds: number, language: Language): string | null {
+  if (since === null) return null;
+  const minutes = Math.max(0, Math.floor((nowSeconds - since) / 60));
+  if (minutes < 60) return formatWaitMinutes(since, nowSeconds, language);
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  const unit = language === "en" ? { h: "h", m: "m" } : { h: "时", m: "分" };
+  return hours >= 10 || rest === 0 ? `${hours}${unit.h}` : `${hours}${unit.h}${rest}${unit.m}`;
 }
 
 /** Full state words, e.g. "等你" or "等外援·出图". */
