@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import { AppWindow, Minus, Plus, PushPin, TerminalWindow, TextAa } from "@phosphor-icons/react";
+import { LaunchMenu } from "./LaunchMenu";
 import { EDGE_MAX_FONT, EDGE_MIN_FONT, clampEdgeWidth, edgeBringFront, edgePanelClose, fetchCachedSnapshots, fetchClaudeWindows, fetchProviderDescriptors, fetchQuotaExtras, focusTerminalTab, getAwayMode, getEdgeSettings, getPreferences, listenEdgePanel, listenEdgePin, listenEdgeSide, listenQuotaExtras, listenSnapshots, setAwayMode, setEdgeFont, setEdgeMode, setEdgeWidth, setSubscriptionExpiry } from "../lib/bridge";
 import { clampPercent, isSnapshotDisplayable, quotaTier } from "../lib/format";
 import { dailyQuota, formatBalance, shownRelays, useMinuteNow, windowCountdown } from "../lib/countdown";
@@ -206,6 +207,11 @@ function RowLayer({ look }: { look: WorkingLook }) {
 const COUNTED: ClaudeWindowState[] = ["needsYou", "approval", "external", "working"];
 const counts = (windows: ClaudeWindow[], state: ClaudeWindowState) => windows.filter((item) => item.state === state).length;
 
+const PREVIEW_LAUNCH = [
+  { id: "不渡", menu: true, lines: [{ name: "灵龟庄园", paused: false, color: "#E4FFFF" }, { name: "总装", paused: false, color: "" }, { name: "皮影", paused: true, color: "" }] },
+  { id: "工具间", menu: true, lines: [{ name: "工具间", paused: false, color: "" }] },
+];
+
 /**
  * The right sidebar ("dispatch desk"): away-mode switch, then every Claude window with its state,
  * background jobs, what it waits on and the last thing the user asked it. The Rust cursor loop
@@ -225,6 +231,7 @@ export function EdgePanel({ preview }: Props) {
   const [windowed, setWindowed] = useState(false);
   const [font, setFont] = useState(100);
   const [fontOpen, setFontOpen] = useState(false);
+  const [launchOpen, setLaunchOpen] = useState(false);
   const [left, setLeft] = useState(preview?.left ?? false);
   const [away, setAway] = useState<boolean | null>(preview?.away ?? (preview ? false : null));
   const [awayBusy, setAwayBusy] = useState(false);
@@ -419,6 +426,9 @@ export function EdgePanel({ preview }: Props) {
           })}
         </strong>
         <span className="ep-hint">{windowed ? t.edgeHintWindowed : pinned ? t.edgeHintPinned : t.edgeHint(EDGE_SHORTCUT)}</span>
+        <button type="button" className={`ep-pin ep-launch-toggle${launchOpen ? " is-open" : ""}`} aria-expanded={launchOpen} aria-label={t.launchOpen} title={t.launchOpen} onClick={() => setLaunchOpen((value) => !value)}>
+          <Plus size={15} weight="bold" aria-hidden="true" />
+        </button>
         <button type="button" className={`ep-pin ep-font-toggle${fontOpen ? " is-open" : ""}`} aria-expanded={fontOpen} aria-label={t.edgeFont} title={t.edgeFont} onClick={() => setFontOpen((value) => !value)}>
           <TextAa size={15} weight="bold" aria-hidden="true" />
         </button>
@@ -442,6 +452,7 @@ export function EdgePanel({ preview }: Props) {
           <span className="ep-font-value">{font}%</span>
         </div>
       ) : null}
+      {launchOpen ? <LaunchMenu language={language} preview={preview ? PREVIEW_LAUNCH : undefined} onDone={(text) => { setLaunchOpen(false); setMessage(text); }} /> : null}
       {message ? <p className="ep-message" role="status">{message}</p> : null}
       <div className="ep-rows">
         {sorted.length === 0 ? <p className="ep-empty">{t.edgeEmpty}</p> : sorted.map((item) => {

@@ -1,9 +1,11 @@
 mod claude_windows;
+mod dock;
 mod away;
 mod edge;
 mod expiry;
 mod focus;
 mod hit_test;
+mod launch;
 mod inbox_quota;
 mod machine;
 mod models;
@@ -2316,6 +2318,8 @@ pub fn run() {
             hit_test::set_hit_regions,
             edge::edge_panel_close,
             edge::edge_bring_front,
+            launch::launch_projects,
+            launch::launch_window,
             set_edge_font,
             get_edge_settings,
             set_edge_mode,

@@ -80,6 +80,18 @@ describe("EdgePanel sidebar controls", () => {
     expect(container.querySelector(".edge-panel")?.className).not.toContain("is-pinned");
   });
 
+  it("＋ lists project lines, paused ones last, and closes after opening one", () => {
+    const { container } = render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now }} />);
+    fireEvent.click(container.querySelector(".ep-launch-toggle")!);
+    const names = Array.from(container.querySelectorAll(".ep-launch-name")).map((item) => item.firstChild?.textContent);
+    expect(names).toEqual(["只聊天", "灵龟庄园", "总装", "皮影"]);
+    expect(container.querySelectorAll(".ep-launch-row.is-paused")).toHaveLength(1);
+    const codex = container.querySelectorAll(".ep-launch-row")[1].querySelectorAll("button")[1];
+    fireEvent.click(codex);
+    expect(container.querySelector(".ep-launch")).toBeNull();
+    expect(container.querySelector(".ep-message")?.textContent).toBe("不渡·灵龟庄园（Codex） 开起来了");
+  });
+
   it("text size steps by 10% between 80% and 160%", () => {
     const { container } = render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now }} />);
     expect(container.querySelector(".ep-font")).toBeNull();

@@ -459,6 +459,26 @@ export async function setEdgeFont(percent: number): Promise<EdgeSettings> {
   return invoke<EdgeSettings>("set_edge_font", { percent });
 }
 
+/** The "＋" menu: projects and lines from the away inbox's line list. */
+export type LaunchLine = { name: string; paused: boolean; color: string };
+export type LaunchProject = { id: string; menu: boolean; lines: LaunchLine[] };
+
+export async function fetchLaunchProjects(): Promise<LaunchProject[]> {
+  if (!isTauri()) return [
+    { id: "不渡", menu: true, lines: [{ name: "灵龟庄园", paused: false, color: "#E4FFFF" }, { name: "总装", paused: false, color: "" }, { name: "皮影", paused: true, color: "" }] },
+    { id: "工具间", menu: true, lines: [{ name: "工具间", paused: false, color: "" }] },
+  ];
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<LaunchProject[]>("launch_projects");
+}
+
+/** Opens a Terminal window in that project line (`line` empty = just chat). */
+export async function launchWindow(project: string, line: string, codex: boolean): Promise<void> {
+  if (!isTauri()) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("launch_window", { project, line, codex });
+}
+
 /** Window mode: a press on the panel brings it above the windows covering it. */
 export async function edgeBringFront(): Promise<void> {
   if (!isTauri()) return;

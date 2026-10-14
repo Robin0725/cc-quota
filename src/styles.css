@@ -582,6 +582,25 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; back
 .ep-pin.is-open { color: var(--ep-text); background: var(--ep-faint); }
 .ep-pin:disabled { opacity: 0.35; cursor: default; }
 .ep-header .ep-pin + .ep-pin { margin-left: -4px; }
+/* "＋" open-a-window menu (user 10-14): project tabs, then one row per line with Claude / Codex. */
+.ep-launch { flex: 0 0 auto; display: flex; flex-direction: column; gap: 6px; margin: 0 0 8px; padding: 6px; border-radius: 10px; background: var(--ep-faint); }
+.ep-launch-projects { display: flex; flex-wrap: wrap; gap: 4px; }
+.ep-launch-projects button { margin: 0; padding: 3px 8px; border: 0; border-radius: 7px; color: var(--ep-muted); background: transparent; font: inherit; font-size: 12px; font-weight: 650; cursor: pointer; }
+.ep-launch-projects button:hover { color: var(--ep-text); background: var(--ep-row-hover); }
+.ep-launch-projects button.is-on { color: #fff; background: #2f6fed; }
+.ep-launch-lines { min-height: 0; max-height: 46vh; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.ep-launch-row { display: flex; align-items: center; gap: 6px; padding: 3px 4px 3px 6px; border-radius: 7px; }
+.ep-launch-row:hover { background: var(--ep-row-hover); }
+.ep-launch-row.is-paused { opacity: 0.5; }
+.ep-launch-swatch { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: var(--ep-muted); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.15); }
+.ep-launch-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 650; }
+.ep-launch-name small { margin-left: 6px; color: var(--ep-muted); font-size: 10px; font-weight: 600; }
+.ep-launch-row button { flex: 0 0 auto; margin: 0; padding: 2px 7px; border: 1px solid var(--ep-faint); border-radius: 6px; color: var(--ep-text); background: var(--ep-row-hover); font: inherit; font-size: 11px; font-weight: 650; cursor: pointer; }
+.ep-launch-row button:hover { color: #fff; background: #2f6fed; border-color: #2f6fed; }
+.ep-launch-row button:disabled { opacity: 0.4; cursor: default; }
+.ep-launch-empty { margin: 4px; color: var(--ep-muted); font-size: 12px; }
+/* The header has four buttons now: a narrow panel drops the shortcut hint rather than show "^…". */
+@media (max-width: 420px) { .ep-header .ep-hint { display: none; } .ep-header .ep-counts { margin-right: auto; } }
 /* Text size (user 10-14): − slider + and the percentage, under the header while "Aa" is open. */
 .ep-font { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; margin: 0 0 8px; padding: 4px 6px; border-radius: 9px; background: var(--ep-faint); }
 .ep-font input[type="range"] { flex: 1 1 auto; min-width: 0; margin: 0; accent-color: #2f6fed; cursor: pointer; }

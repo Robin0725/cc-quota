@@ -135,6 +135,7 @@ pub struct EdgeState {
     anchor: (f64, f64),
     rect: Option<Rect>,
     hide_at: Option<Instant>,
+    dock: crate::dock::DockState,
 }
 
 impl EdgeState {
@@ -151,6 +152,7 @@ impl EdgeState {
             anchor: (0.0, 0.0),
             rect: None,
             hide_at: None,
+            dock: crate::dock::DockState::new(),
         }
     }
 }
@@ -338,8 +340,13 @@ pub fn tick(app: &AppHandle, state: &mut EdgeState, cursor: Option<(f64, f64)>, 
             }
         }
         if how == Opened::Pinned {
+            // Always shown: Terminal windows fill the rest of the display (see dock.rs).
+            if let (Some(rect), Some(display)) = (state.rect, display_at(&state.displays, state.anchor.0, state.anchor.1)) {
+                crate::dock::tick(&mut state.dock, crate::dock::rest_area(display.work, rect, is_left()), display.bounds);
+            }
             return;
         }
+        state.dock.reset();
         let inside = state.rect.is_some_and(|rect| rect.contains(cursor.0, cursor.1));
         if inside {
             state.entered = true;
