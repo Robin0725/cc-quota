@@ -79,6 +79,9 @@ pub struct WidgetPreferences {
     /// Right sidebar width in points, clamped to `EDGE_MIN_WIDTH..=EDGE_MAX_WIDTH`.
     #[serde(default = "default_edge_width")]
     pub edge_width: u32,
+    /// Sidebar on the screen's left instead of the right (the edge it was last opened from).
+    #[serde(default)]
+    pub edge_left: bool,
 }
 
 pub const EDGE_MIN_WIDTH: u32 = 220;
@@ -110,6 +113,7 @@ impl Default for WidgetPreferences {
             language: default_language(),
             edge_pinned: false,
             edge_width: EDGE_DEFAULT_WIDTH,
+            edge_left: false,
         }
     }
 }

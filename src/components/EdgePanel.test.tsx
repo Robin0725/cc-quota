@@ -71,6 +71,11 @@ describe("EdgePanel sidebar controls", () => {
     expect(container.querySelector(".ep-hint")?.textContent).toBe("已固定在最上层");
   });
 
+  it("mirrors itself on the left screen edge", () => {
+    const { container } = render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now, left: true }} />);
+    expect(container.querySelector(".edge-panel")?.className).toContain("is-left");
+  });
+
   it("has a width handle on the left edge", () => {
     const { container } = render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now }} />);
     expect(container.querySelector(".ep-resize")?.getAttribute("role")).toBe("separator");

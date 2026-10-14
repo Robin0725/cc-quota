@@ -711,11 +711,6 @@ button.sub-chip--critical:hover { background: #ad2a1a; }
   .ep-row--working .ep-dot { animation: none !important; }
 }
 
-/* Flowing chevrons ››› before 「干活」: each lights up in turn, left to right, like a road sign. */
-.ep-chev { display: inline-flex; align-items: center; gap: 0; margin-right: 4px; vertical-align: -1px; }
-.edge-panel:not(.is-open) .ep-chev i { animation-play-state: paused; }
-@media (prefers-reduced-motion: reduce) { .ep-chev i { animation: none; opacity: 0.8; } }
-
 /* Header as icons + numbers (user 10-14): ⌨ 9 · ● 2 · ● 1 … */
 .ep-counts { display: inline-flex; align-items: center; gap: 10px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .ep-count { display: inline-flex; align-items: center; gap: 4px; }
@@ -729,25 +724,26 @@ button.sub-chip--critical:hover { background: #ad2a1a; }
 .eq-age { flex: 0 0 auto; padding: 0 5px; border-radius: 5px; color: #b0700c; background: rgba(208, 138, 18, 0.12); font-size: 9px; font-weight: 720; line-height: 14px; white-space: nowrap; }
 .eq-row--stale { opacity: 0.8; }
 
-/* "chevrons" (user 10-14, both kinds): rounded › marks that brighten and nudge right in turn, plus a
-   faint › band under the row's middle that fades out at both ends, so names and prompts stay clean. */
-.ep-work--chevrons .ep-chev { gap: 2px; margin-right: 6px; vertical-align: -1.5px; }
-.ep-work--chevrons .ep-chev i { --base: 0.35; width: 6px; height: 10px; margin: 0; border: 0; transform: none; background: currentColor; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 6 10'%3E%3Cpath d='M1.2 1.2l3.4 3.8-3.4 3.8' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 6 10'%3E%3Cpath d='M1.2 1.2l3.4 3.8-3.4 3.8' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat; animation: ep-chev-glide 1.5s cubic-bezier(0.37, 0, 0.63, 1) infinite; }
-.ep-work--chevrons .ep-chev i:nth-child(2) { --base: 0.6; animation-delay: 0.18s; }
-.ep-work--chevrons .ep-chev i:nth-child(3) { --base: 0.9; animation-delay: 0.36s; }
-@keyframes ep-chev-glide { 0% { opacity: var(--base); transform: translateX(-1px); } 35% { opacity: 1; transform: translateX(2px); } 70%, 100% { opacity: var(--base); transform: translateX(-1px); } }
-.ep-flow { position: absolute; inset: 0 0 0 0; overflow: hidden; pointer-events: none; -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 30%, #000 62%, transparent 88%); mask-image: linear-gradient(to right, transparent 0%, #000 30%, #000 62%, transparent 88%); }
-.ep-flow::before { content: ""; position: absolute; top: 0; bottom: 0; left: -32px; right: 0; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='20'%3E%3Cpath d='M13 4l6 6-6 6' fill='none' stroke='%233b7bf0' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") 0 50% / 32px 20px repeat-x; opacity: 0.1; animation: ep-chev-row 1.6s linear infinite; }
-@media (prefers-color-scheme: dark) { .ep-flow::before { opacity: 0.14; } }
-.edge-panel--dark .ep-flow::before { opacity: 0.14; }
-.ep-flow::before { will-change: transform; }
-.ep-flow ~ * { position: relative; }
-@keyframes ep-chev-row { from { transform: translateX(0); } to { transform: translateX(32px); } }
-.edge-panel:not(.is-open) .ep-flow::before { animation-play-state: paused; }
-@media (prefers-reduced-motion: reduce) { .ep-flow::before { animation: none; } }
-
 /* Kimi review 10-14: the relay balance row sits on the same grid as the bars (empty lane = no
    daily cap); 「空闲」 is quiet; only working keeps a vivid colour; the minutes stay muted. */
 .eq-bar--none { background: var(--ep-faint); opacity: 0.5; }
 .ep-row--idle .ep-state { font-size: 9px; opacity: 0.5; }
 .ep-row--working .ep-state b { font-weight: 600; color: var(--ep-muted); }
+
+/* ── Busy-row motion (user 10-14 picked the drifting glow) ────────────────────────────────── */
+.ep-row > .ep-aurora ~ * { position: relative; }
+/* A soft blue-violet glow drifting slowly behind the row; only transform animates. */
+.ep-aurora { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none; }
+.ep-aurora::before { content: ""; position: absolute; top: -40%; bottom: -40%; left: -60%; width: 220%; background: radial-gradient(closest-side at 30% 50%, color-mix(in srgb, var(--motion, #5b9bff) 22%, transparent), transparent), radial-gradient(closest-side at 62% 50%, color-mix(in srgb, var(--motion-2, #9678e6) 16%, transparent), transparent); animation: ep-drift var(--drift, 6s) ease-in-out infinite alternate; }
+@keyframes ep-drift { from { transform: translateX(-12%); } to { transform: translateX(22%); } }
+.edge-panel:not(.is-open) .ep-aurora::before { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) { .ep-aurora::before { animation: none; } }
+
+/* Waiting on an outside helper (Codex / Unity / image): the same glow in violet, slower (user 10-14). */
+.ep-row--external { --motion: #8b5cf6; --motion-2: #c084fc; --drift: 9s; }
+
+/* Left-edge sidebar (user 10-14): the mirror image — flush left, rounded and resizable on its right side. */
+.edge-panel.is-left { padding: 10px 14px 10px 10px; border-right: 1px solid var(--ep-border); border-left: 0; border-radius: 0 16px 16px 0; transform: translateX(-100%); }
+.edge-panel.is-left.is-open { transform: none; }
+.edge-panel.is-left .ep-resize { left: auto; right: 0; }
+.edge-panel.is-left .ep-resize::after { left: auto; right: 2px; }

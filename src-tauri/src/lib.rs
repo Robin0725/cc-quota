@@ -1861,6 +1861,7 @@ fn set_preferences(
     // The sidebar owns these; the widget's copy of the preferences may predate them.
     next.edge_pinned = previous.edge_pinned;
     next.edge_width = previous.edge_width;
+    next.edge_left = previous.edge_left;
     commit_preferences(&app, &state, &previous, next, true)?;
     Ok(())
 }
@@ -1870,11 +1871,12 @@ fn set_preferences(
 struct EdgeSettings {
     pinned: bool,
     width: u32,
+    left: bool,
 }
 
 impl From<&WidgetPreferences> for EdgeSettings {
     fn from(value: &WidgetPreferences) -> Self {
-        Self { pinned: value.edge_pinned, width: value.edge_width }
+        Self { pinned: value.edge_pinned, width: value.edge_width, left: value.edge_left }
     }
 }
 
@@ -1893,6 +1895,12 @@ fn update_edge_preferences(
     persist_preferences(&state.preferences_path, &next)?;
     *guard = next;
     Ok(EdgeSettings::from(&*guard))
+}
+
+/// The cursor loop opened the panel from the other edge: keep that side across restarts.
+pub(crate) fn remember_edge_side(app: &AppHandle, left: bool) {
+    let state = app.state::<AppState>();
+    let _ = update_edge_preferences(&state, |value| value.edge_left = left);
 }
 
 #[tauri::command]
@@ -2226,7 +2234,7 @@ pub fn run() {
             // Subscribe before the widget's first poll, so early CLI activity is not missed.
             providers::activity::start();
             let _ = apply_lock(app.handle(), preferences.locked);
-            edge::init(preferences.edge_pinned, preferences.edge_width);
+            edge::init(preferences.edge_pinned, preferences.edge_width, preferences.edge_left);
             if let Err(error) = edge::create_window(app) {
                 eprintln!("edge panel unavailable: {error}");
             }

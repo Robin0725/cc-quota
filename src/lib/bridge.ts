@@ -428,8 +428,8 @@ export async function showOrbMenu(options: {
   await menu.popup();
 }
 
-/** Right sidebar: pinned (always shown, above every window) and width in points. */
-export type EdgeSettings = { pinned: boolean; width: number };
+/** Sidebar: pinned (always shown, above every window), width in points, and which screen side. */
+export type EdgeSettings = { pinned: boolean; width: number; left: boolean };
 export const EDGE_MIN_WIDTH = 220;
 export const EDGE_MAX_WIDTH = 520;
 export const EDGE_DEFAULT_WIDTH = 320;
@@ -437,13 +437,13 @@ export const clampEdgeWidth = (width: number) =>
   Number.isFinite(width) ? Math.min(EDGE_MAX_WIDTH, Math.max(EDGE_MIN_WIDTH, Math.round(width))) : EDGE_DEFAULT_WIDTH;
 
 export async function getEdgeSettings(): Promise<EdgeSettings> {
-  if (!isTauri()) return { pinned: false, width: EDGE_DEFAULT_WIDTH };
+  if (!isTauri()) return { pinned: false, width: EDGE_DEFAULT_WIDTH, left: false };
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<EdgeSettings>("get_edge_settings");
 }
 
 export async function setEdgePinned(pinned: boolean): Promise<EdgeSettings> {
-  if (!isTauri()) return { pinned, width: EDGE_DEFAULT_WIDTH };
+  if (!isTauri()) return { pinned, width: EDGE_DEFAULT_WIDTH, left: false };
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<EdgeSettings>("set_edge_pinned", { pinned });
 }
@@ -492,6 +492,13 @@ export async function listenEdgePin(handler: (pinned: boolean) => void): Promise
   if (!isTauri()) return () => undefined;
   const { listen } = await import("@tauri-apps/api/event");
   return listen<boolean>("edge-pin", (event) => handler(event.payload));
+}
+
+/** `edge-side`: the panel is about to show on the left (`true`) or right screen edge. */
+export async function listenEdgeSide(handler: (left: boolean) => void): Promise<() => void> {
+  if (!isTauri()) return () => undefined;
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<boolean>("edge-side", (event) => handler(event.payload));
 }
 
 /** A drawn shape in window coordinates; the Rust click-through loop hit-tests against these. */

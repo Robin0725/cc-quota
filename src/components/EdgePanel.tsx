@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import { PushPin, TerminalWindow } from "@phosphor-icons/react";
-import { clampEdgeWidth, edgePanelClose, fetchCachedSnapshots, fetchClaudeWindows, fetchProviderDescriptors, fetchQuotaExtras, focusTerminalTab, getAwayMode, getEdgeSettings, getPreferences, listenEdgePanel, listenEdgePin, listenQuotaExtras, setAwayMode, setEdgePinned, setEdgeWidth, setSubscriptionExpiry } from "../lib/bridge";
+import { clampEdgeWidth, edgePanelClose, fetchCachedSnapshots, fetchClaudeWindows, fetchProviderDescriptors, fetchQuotaExtras, focusTerminalTab, getAwayMode, getEdgeSettings, getPreferences, listenEdgePanel, listenEdgePin, listenEdgeSide, listenQuotaExtras, setAwayMode, setEdgePinned, setEdgeWidth, setSubscriptionExpiry } from "../lib/bridge";
 import { clampPercent, isSnapshotDisplayable, quotaTier } from "../lib/format";
 import { dailyQuota, formatBalance, shownRelays, useMinuteNow, windowCountdown } from "../lib/countdown";
 import { ExpiryPicker, SubscriptionChip } from "./Subscription";
@@ -16,14 +16,14 @@ export const AWAY_POLL_MS = 3_000;
 
 /** How the quota block draws: plain text lines, or a bar per window (user 10-14 picked bars). */
 export type QuotaLook = "text" | "bars";
-/** How a working terminal row moves: just the breathing dot, or flowing chevrons (user 10-14). */
-export type WorkingLook = "breathe" | "chevrons";
+/** How a busy terminal row moves: just the breathing dot, or a soft glow drifting behind it (user 10-14). */
+export type WorkingLook = "breathe" | "aurora";
 /** What the desktop build ships; the playground can show the others side by side. */
-export const EDGE_LOOK: { quota: QuotaLook; working: WorkingLook } = { quota: "bars", working: "chevrons" };
+export const EDGE_LOOK: { quota: QuotaLook; working: WorkingLook; external: WorkingLook } = { quota: "bars", working: "aurora", external: "aurora" };
 
 interface Props {
   /** Playground: fixed data, always open, no bridge calls. */
-  preview?: { report: ClaudeWindowsReport; language?: Language; nowSeconds: number; message?: string; dark?: boolean; pinned?: boolean; away?: boolean; quota?: EdgeQuota; quotaLook?: QuotaLook; workingLook?: WorkingLook };
+  preview?: { left?: boolean; report: ClaudeWindowsReport; language?: Language; nowSeconds: number; message?: string; dark?: boolean; pinned?: boolean; away?: boolean; quota?: EdgeQuota; quotaLook?: QuotaLook; workingLook?: WorkingLook; externalLook?: WorkingLook };
 }
 
 /** Quota block data; the playground and tests pass it in, the desktop build reads it from Rust. */
@@ -197,6 +197,11 @@ export function EdgeQuotaSection({ quota, language, onSetExpiry, look = EDGE_LOO
   );
 }
 
+/** Motion layered under a busy row (behind its text): blue while working, slower violet while it waits on a helper. */
+function RowLayer({ look }: { look: WorkingLook }) {
+  return look === "aurora" ? <span className="ep-aurora" aria-hidden="true" /> : null;
+}
+
 /** Header tallies, most urgent first; idle windows only count toward the total. */
 const COUNTED: ClaudeWindowState[] = ["needsYou", "approval", "external", "working"];
 const counts = (windows: ClaudeWindow[], state: ClaudeWindowState) => windows.filter((item) => item.state === state).length;
@@ -210,12 +215,14 @@ const counts = (windows: ClaudeWindow[], state: ClaudeWindowState) => windows.fi
 export function EdgePanel({ preview }: Props) {
   const quotaLook = preview?.quotaLook ?? EDGE_LOOK.quota;
   const workingLook = preview?.workingLook ?? EDGE_LOOK.working;
+  const externalLook = preview?.externalLook ?? EDGE_LOOK.external;
   const [report, setReport] = useState<ClaudeWindowsReport>(preview?.report ?? { windows: [], machine: { unity: 0, codex: 0 } });
   const [open, setOpen] = useState(Boolean(preview));
   const [language, setLanguage] = useState<Language>(preview?.language ?? "zh-CN");
   const [nowSeconds, setNowSeconds] = useState(preview?.nowSeconds ?? Math.floor(Date.now() / 1000));
   const [message, setMessage] = useState<string | null>(preview?.message ?? null);
   const [pinned, setPinned] = useState(preview?.pinned ?? false);
+  const [left, setLeft] = useState(preview?.left ?? false);
   const [away, setAway] = useState<boolean | null>(preview?.away ?? (preview ? false : null));
   const [awayBusy, setAwayBusy] = useState(false);
   const [resizing, setResizing] = useState(false);
@@ -249,7 +256,7 @@ export function EdgePanel({ preview }: Props) {
     let cancelled = false;
     const refreshSettings = () => {
       void getPreferences().then((prefs) => setLanguage(normalizeLanguage(prefs.language))).catch(() => undefined);
-      void getEdgeSettings().then((value) => setPinned(value.pinned)).catch(() => undefined);
+      void getEdgeSettings().then((value) => { setPinned(value.pinned); setLeft(value.left); }).catch(() => undefined);
     };
     refreshSettings();
     void listenEdgePanel((value) => {
@@ -261,7 +268,9 @@ export function EdgePanel({ preview }: Props) {
     }).then((off) => { if (cancelled) off(); else cleanup = off; }).catch(() => undefined);
     let cleanupPin: () => void = () => {};
     void listenEdgePin(setPinned).then((off) => { if (cancelled) off(); else cleanupPin = off; }).catch(() => undefined);
-    return () => { cancelled = true; cleanup(); cleanupPin(); };
+    let cleanupSide: () => void = () => {};
+    void listenEdgeSide(setLeft).then((off) => { if (cancelled) off(); else cleanupSide = off; }).catch(() => undefined);
+    return () => { cancelled = true; cleanup(); cleanupPin(); cleanupSide(); };
   }, [preview]);
 
   // Fresh data only while open (pinned = always): first read immediately, then every 2 s.
@@ -333,8 +342,8 @@ export function EdgePanel({ preview }: Props) {
       .finally(() => setAwayBusy(false));
   };
 
-  // Width: the window is right-anchored, so dragging the left edge left widens it. Screen
-  // coordinates stay stable while the window moves under the pointer.
+  // Width: on the right the window is right-anchored, so dragging its inner (left) edge left widens
+  // it; on the left it is the mirror. Screen coordinates stay stable while the window moves.
   const startResize = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     event.preventDefault();
@@ -346,7 +355,7 @@ export function EdgePanel({ preview }: Props) {
   const moveResize = (event: ReactPointerEvent<HTMLDivElement>) => {
     const state = drag.current;
     if (!state) return;
-    state.width = clampEdgeWidth(state.startWidth + (state.startX - event.screenX));
+    state.width = clampEdgeWidth(state.startWidth + (left ? event.screenX - state.startX : state.startX - event.screenX));
     if (state.frame === null) {
       state.frame = window.requestAnimationFrame(() => {
         state.frame = null;
@@ -366,7 +375,7 @@ export function EdgePanel({ preview }: Props) {
 
   const pinLabel = pinned ? t.edgeUnpin : t.edgePin;
   return (
-    <main className={`edge-panel ep-work--${workingLook}${open ? " is-open" : ""}${pinned ? " is-pinned" : ""}${resizing ? " is-resizing" : ""}${preview?.dark ? " edge-panel--dark" : ""}`} aria-label={t.windowsRegion}>
+    <main className={`edge-panel${left ? " is-left" : ""} ep-work--${workingLook} ep-ext--${externalLook}${open ? " is-open" : ""}${pinned ? " is-pinned" : ""}${resizing ? " is-resizing" : ""}${preview?.dark ? " edge-panel--dark" : ""}`} aria-label={t.windowsRegion}>
       <div className="ep-resize" role="separator" aria-orientation="vertical" aria-label={t.edgeResize} title={t.edgeResize}
         onPointerDown={startResize} onPointerMove={moveResize} onPointerUp={endResize} onPointerCancel={endResize} />
       <section className={`ep-away${away ? " is-away" : ""}`} aria-label={t.awayLabel}>
@@ -397,13 +406,13 @@ export function EdgePanel({ preview }: Props) {
           const minutes = showsMinutes(item.state) ? formatWaitMinutes(item.since, nowSeconds, language) : null;
           return (
             <button type="button" key={item.tty} className={`ep-row ep-row--${item.state}`} onClick={() => activate(item.tty)}>
-              {item.state === "working" && workingLook === "chevrons" ? <span className="ep-flow" aria-hidden="true" /> : null}
+              {item.state === "working" ? <RowLayer look={workingLook} /> : item.state === "external" ? <RowLayer look={externalLook} /> : null}
               <i className={`ep-dot ep-dot--${item.state}`} aria-hidden="true" />
               <span className="ep-main">
                 <span className="ep-line">
                   {isCodexWindow(item) ? <span className="ep-agent">Codex</span> : null}
                   <strong>{item.name}</strong>
-                  <span className="ep-state">{item.state === "working" && workingLook === "chevrons" ? <span className="ep-chev" aria-hidden="true"><i /><i /><i /></span> : null}{stateText(item, language)}{minutes ? <b>{minutes}</b> : null}</span>
+                  <span className="ep-state">{stateText(item, language)}{minutes ? <b>{minutes}</b> : null}</span>
                   {item.background > 0 ? <span className="ep-pill">{t.windowsBackground(item.background)}</span> : null}
                 </span>
                 {item.lastPrompt ? <span className="ep-prompt">{item.lastPrompt}</span> : null}

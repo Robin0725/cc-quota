@@ -32,7 +32,7 @@ const LEAVE_GRACE: Duration = Duration::from_millis(400);
 const SHORTCUT_TIMEOUT: Duration = Duration::from_secs(8);
 const HIDE_ANIMATION: Duration = Duration::from_millis(170);
 const MONITOR_REFRESH: Duration = Duration::from_secs(2);
-/// The cursor counts as "at the edge" within this many points of a display's right side.
+/// The cursor counts as "at the edge" within this many points of a display's left or right side.
 const EDGE_SLOP: f64 = 1.5;
 /// AppKit window levels (`NSWindowLevel`, see the module doc for why 25).
 const LEVEL_FLOATING: isize = 3;
@@ -44,6 +44,13 @@ static CLOSE_REQUEST: AtomicBool = AtomicBool::new(false);
 static PINNED: AtomicBool = AtomicBool::new(false);
 static PIN_CHANGED: AtomicBool = AtomicBool::new(false);
 static PANEL_WIDTH: AtomicU32 = AtomicU32::new(EDGE_DEFAULT_WIDTH);
+/// Which side the panel lives on (user 10-14): whichever edge the cursor last opened it from.
+/// Pinned locks it there; the shortcut uses it too.
+static LEFT: AtomicBool = AtomicBool::new(false);
+
+pub fn is_left() -> bool {
+    LEFT.load(Ordering::SeqCst)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
@@ -66,11 +73,20 @@ pub struct Display {
     pub work: Rect,
 }
 
-/// The display whose right edge the cursor rests on, if any.
-pub fn edge_display(displays: &[Display], x: f64, y: f64) -> Option<Display> {
-    displays.iter().copied().find(|display| {
+/// The display whose left or right edge the cursor rests on, if any, and whether it is the left.
+pub fn edge_display(displays: &[Display], x: f64, y: f64) -> Option<(Display, bool)> {
+    displays.iter().copied().find_map(|display| {
         let b = display.bounds;
-        y >= b.y && y < b.y + b.height && x <= b.x + b.width && x >= b.x + b.width - EDGE_SLOP
+        if y < b.y || y >= b.y + b.height {
+            return None;
+        }
+        if x <= b.x + b.width && x >= b.x + b.width - EDGE_SLOP {
+            Some((display, false))
+        } else if x >= b.x && x <= b.x + EDGE_SLOP {
+            Some((display, true))
+        } else {
+            None
+        }
     })
 }
 
@@ -85,10 +101,11 @@ pub fn clamp_width(width: f64) -> u32 {
     (width.round() as i64).clamp(EDGE_MIN_WIDTH as i64, EDGE_MAX_WIDTH as i64) as u32
 }
 
-/// Full height of the work area, flush with its right side; never wider than the work area.
-pub fn sidebar_rect(work: Rect, width: f64) -> Rect {
+/// Full height of the work area, flush with its left or right side; never wider than the work area.
+pub fn sidebar_rect(work: Rect, width: f64, left: bool) -> Rect {
     let width = width.min(work.width).max(1.0);
-    Rect { x: work.x + work.width - width, y: work.y, width, height: work.height }
+    let x = if left { work.x } else { work.x + work.width - width };
+    Rect { x, y: work.y, width, height: work.height }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -165,13 +182,13 @@ fn refresh_displays(app: &AppHandle, state: &mut EdgeState) {
 
 fn target_rect(state: &EdgeState) -> Option<Rect> {
     let display = display_at(&state.displays, state.anchor.0, state.anchor.1)?;
-    Some(sidebar_rect(display.work, PANEL_WIDTH.load(Ordering::SeqCst) as f64))
+    Some(sidebar_rect(display.work, PANEL_WIDTH.load(Ordering::SeqCst) as f64, is_left()))
 }
 
 fn apply_rect(app: &AppHandle, rect: Rect) {
     if let Some(window) = app.get_webview_window(EDGE_LABEL) {
         // Right-anchored: when growing, move first so the right side never pokes off screen;
-        // when shrinking, resize first.
+        // when shrinking, resize first. Left-anchored keeps its x, so the order is the same.
         let grows = window
             .inner_size()
             .ok()
@@ -211,8 +228,12 @@ pub fn forget_hidden_orb() {
     ORB_HIDDEN.store(false, Ordering::SeqCst);
 }
 
-fn show(app: &AppHandle, state: &mut EdgeState, how: Opened, cursor: (f64, f64)) {
+fn show(app: &AppHandle, state: &mut EdgeState, how: Opened, cursor: (f64, f64), left: bool) {
     let Some(window) = app.get_webview_window(EDGE_LABEL) else { return };
+    if LEFT.swap(left, Ordering::SeqCst) != left {
+        crate::remember_edge_side(app, left);
+    }
+    let _ = app.emit_to(EDGE_LABEL, "edge-side", left);
     state.anchor = cursor;
     let Some(rect) = target_rect(state) else { return };
     apply_rect(app, rect);
@@ -287,7 +308,7 @@ pub fn tick(app: &AppHandle, state: &mut EdgeState, cursor: Option<(f64, f64)>, 
             begin_hide(app, state);
             return;
         } else {
-            show(app, state, Opened::Shortcut, cursor);
+            show(app, state, Opened::Shortcut, cursor, is_left());
             return;
         }
     }
@@ -298,7 +319,7 @@ pub fn tick(app: &AppHandle, state: &mut EdgeState, cursor: Option<(f64, f64)>, 
         return;
     }
     if pinned && state.open.is_none() {
-        show(app, state, Opened::Pinned, cursor);
+        show(app, state, Opened::Pinned, cursor, is_left());
         return;
     }
 
@@ -333,12 +354,11 @@ pub fn tick(app: &AppHandle, state: &mut EdgeState, cursor: Option<(f64, f64)>, 
         return;
     }
 
-    let at_edge = edge_display(&state.displays, cursor.0, cursor.1).is_some();
-    if !at_edge {
+    let Some((_, left)) = edge_display(&state.displays, cursor.0, cursor.1) else {
         state.rearm_needed = false;
         state.dwell_since = None;
         return;
-    }
+    };
     if button_down || state.rearm_needed {
         state.dwell_since = None;
         return;
@@ -346,13 +366,14 @@ pub fn tick(app: &AppHandle, state: &mut EdgeState, cursor: Option<(f64, f64)>, 
     let since = *state.dwell_since.get_or_insert_with(Instant::now);
     if since.elapsed() >= DWELL {
         state.dwell_since = None;
-        show(app, state, Opened::Hover, cursor);
+        show(app, state, Opened::Hover, cursor, left);
     }
 }
 
 /// Startup values from the preferences; call before `create_window`.
-pub fn init(pinned: bool, width: u32) {
+pub fn init(pinned: bool, width: u32, left: bool) {
     PANEL_WIDTH.store(clamp_width(width as f64), Ordering::SeqCst);
+    LEFT.store(left, Ordering::SeqCst);
     PINNED.store(pinned, Ordering::SeqCst);
     PIN_CHANGED.store(true, Ordering::SeqCst);
 }
@@ -603,22 +624,27 @@ mod tests {
 
     #[test]
     fn edge_detection_per_display() {
-        assert_eq!(edge_display(&[MAIN], 1727.9, 500.0), Some(MAIN));
+        assert_eq!(edge_display(&[MAIN], 1727.9, 500.0), Some((MAIN, false)));
         assert_eq!(edge_display(&[MAIN], 1720.0, 500.0), None);
-        assert_eq!(edge_display(&[MAIN, RIGHT], 4287.5, 0.0), Some(RIGHT));
+        assert_eq!(edge_display(&[MAIN], 0.5, 500.0), Some((MAIN, true)), "left edge too");
+        assert_eq!(edge_display(&[MAIN], 8.0, 500.0), None);
+        assert_eq!(edge_display(&[MAIN, RIGHT], 4287.5, 0.0), Some((RIGHT, false)));
         assert_eq!(edge_display(&[MAIN, RIGHT], 4287.5, 1300.0), None, "below that display");
     }
 
     #[test]
     fn sidebar_spans_the_work_area_flush_right() {
-        let rect = sidebar_rect(MAIN_WORK, 320.0);
+        let rect = sidebar_rect(MAIN_WORK, 320.0, false);
         assert_eq!(rect.x + rect.width, 1728.0);
         assert_eq!((rect.y, rect.height), (33.0, 1024.0), "below the menu bar, above the Dock");
         assert!(rect.contains(1727.0, 500.0), "the resting cursor is inside the panel");
-        let other = sidebar_rect(RIGHT.work, 520.0);
+        let other = sidebar_rect(RIGHT.work, 520.0, false);
         assert_eq!((other.x, other.y, other.width, other.height), (4288.0 - 520.0, -175.0, 520.0, 1415.0));
-        let tiny = sidebar_rect(Rect { x: 0.0, y: 0.0, width: 200.0, height: 300.0 }, 320.0);
+        let tiny = sidebar_rect(Rect { x: 0.0, y: 0.0, width: 200.0, height: 300.0 }, 320.0, false);
         assert_eq!(tiny.width, 200.0, "never wider than the display");
+        let left = sidebar_rect(MAIN_WORK, 320.0, true);
+        assert_eq!((left.x, left.width), (MAIN_WORK.x, 320.0), "flush left");
+        assert!(left.contains(0.5, 500.0), "the resting cursor is inside the left panel");
     }
 
     #[test]
