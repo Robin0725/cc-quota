@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
-import { PushPin, TerminalWindow } from "@phosphor-icons/react";
-import { clampEdgeWidth, edgePanelClose, fetchCachedSnapshots, fetchClaudeWindows, fetchProviderDescriptors, fetchQuotaExtras, focusTerminalTab, getAwayMode, getEdgeSettings, getPreferences, listenEdgePanel, listenEdgePin, listenEdgeSide, listenQuotaExtras, setAwayMode, setEdgePinned, setEdgeWidth, setSubscriptionExpiry } from "../lib/bridge";
+import { AppWindow, Minus, Plus, PushPin, TerminalWindow, TextAa } from "@phosphor-icons/react";
+import { EDGE_MAX_FONT, EDGE_MIN_FONT, clampEdgeWidth, edgeBringFront, edgePanelClose, fetchCachedSnapshots, fetchClaudeWindows, fetchProviderDescriptors, fetchQuotaExtras, focusTerminalTab, getAwayMode, getEdgeSettings, getPreferences, listenEdgePanel, listenEdgePin, listenEdgeSide, listenQuotaExtras, listenSnapshots, setAwayMode, setEdgeFont, setEdgeMode, setEdgeWidth, setSubscriptionExpiry } from "../lib/bridge";
 import { clampPercent, isSnapshotDisplayable, quotaTier } from "../lib/format";
 import { dailyQuota, formatBalance, shownRelays, useMinuteNow, windowCountdown } from "../lib/countdown";
 import { ExpiryPicker, SubscriptionChip } from "./Subscription";
@@ -222,6 +222,9 @@ export function EdgePanel({ preview }: Props) {
   const [nowSeconds, setNowSeconds] = useState(preview?.nowSeconds ?? Math.floor(Date.now() / 1000));
   const [message, setMessage] = useState<string | null>(preview?.message ?? null);
   const [pinned, setPinned] = useState(preview?.pinned ?? false);
+  const [windowed, setWindowed] = useState(false);
+  const [font, setFont] = useState(100);
+  const [fontOpen, setFontOpen] = useState(false);
   const [left, setLeft] = useState(preview?.left ?? false);
   const [away, setAway] = useState<boolean | null>(preview?.away ?? (preview ? false : null));
   const [awayBusy, setAwayBusy] = useState(false);
@@ -242,7 +245,9 @@ export function EdgePanel({ preview }: Props) {
     const timer = window.setInterval(readSnapshots, 60_000);
     let cleanup: () => void = () => {};
     void listenQuotaExtras((extras) => setQuota((current) => ({ ...current, extras }))).then((off) => { if (cancelled) off(); else cleanup = off; }).catch(() => undefined);
-    return () => { cancelled = true; window.clearInterval(timer); cleanup(); };
+    let cleanupSnapshots: () => void = () => {};
+    void listenSnapshots((snapshots) => setQuota((current) => ({ ...current, snapshots }))).then((off) => { if (cancelled) off(); else cleanupSnapshots = off; }).catch(() => undefined);
+    return () => { cancelled = true; window.clearInterval(timer); cleanup(); cleanupSnapshots(); };
   }, [open, preview]);
 
   const saveExpiry = (id: string, expiresAt: string | null) => {
@@ -256,7 +261,7 @@ export function EdgePanel({ preview }: Props) {
     let cancelled = false;
     const refreshSettings = () => {
       void getPreferences().then((prefs) => setLanguage(normalizeLanguage(prefs.language))).catch(() => undefined);
-      void getEdgeSettings().then((value) => { setPinned(value.pinned); setLeft(value.left); }).catch(() => undefined);
+      void getEdgeSettings().then((value) => { setPinned(value.pinned); setWindowed(value.windowed); setLeft(value.left); setFont(value.font); }).catch(() => undefined);
     };
     refreshSettings();
     void listenEdgePanel((value) => {
@@ -267,7 +272,7 @@ export function EdgePanel({ preview }: Props) {
       }
     }).then((off) => { if (cancelled) off(); else cleanup = off; }).catch(() => undefined);
     let cleanupPin: () => void = () => {};
-    void listenEdgePin(setPinned).then((off) => { if (cancelled) off(); else cleanupPin = off; }).catch(() => undefined);
+    void listenEdgePin((value) => { setPinned(value.pinned); setWindowed(value.windowed); }).then((off) => { if (cancelled) off(); else cleanupPin = off; }).catch(() => undefined);
     let cleanupSide: () => void = () => {};
     void listenEdgeSide(setLeft).then((off) => { if (cancelled) off(); else cleanupSide = off; }).catch(() => undefined);
     return () => { cancelled = true; cleanup(); cleanupPin(); cleanupSide(); };
@@ -324,11 +329,27 @@ export function EdgePanel({ preview }: Props) {
     });
   };
 
-  const togglePin = () => {
-    const next = !pinned;
-    setPinned(next);
+  // Three modes (user 10-14): slide out on hover, pinned above everything, or an ordinary window
+  // that a report page can cover. The pin and window buttons each toggle their mode on or off.
+  const chooseMode = (nextPinned: boolean, nextWindowed: boolean) => {
+    const before = { pinned, windowed };
+    setPinned(nextPinned);
+    setWindowed(nextPinned && nextWindowed);
     if (preview) return;
-    void setEdgePinned(next).then((value) => setPinned(value.pinned)).catch(() => setPinned(!next));
+    void setEdgeMode(nextPinned, nextWindowed)
+      .then((value) => { setPinned(value.pinned); setWindowed(value.windowed); })
+      .catch(() => { setPinned(before.pinned); setWindowed(before.windowed); });
+  };
+  const onTop = pinned && !windowed;
+  const togglePin = () => chooseMode(!onTop, false);
+  const toggleWindow = () => chooseMode(!windowed, !windowed);
+
+  const changeFont = (delta: number) => {
+    const next = Math.min(EDGE_MAX_FONT, Math.max(EDGE_MIN_FONT, font + delta));
+    if (next === font) return;
+    setFont(next);
+    if (preview) return;
+    void setEdgeFont(next).then((value) => setFont(value.font)).catch(() => undefined);
   };
 
   const chooseAway = (next: boolean) => {
@@ -373,9 +394,11 @@ export function EdgePanel({ preview }: Props) {
     if (!preview) void setEdgeWidth(state.width, true).catch(() => undefined);
   };
 
-  const pinLabel = pinned ? t.edgeUnpin : t.edgePin;
+  const pinLabel = onTop ? t.edgeUnpin : t.edgePin;
+  const windowLabel = windowed ? t.edgeUnwindow : t.edgeWindow;
   return (
-    <main className={`edge-panel${left ? " is-left" : ""} ep-work--${workingLook} ep-ext--${externalLook}${open ? " is-open" : ""}${pinned ? " is-pinned" : ""}${resizing ? " is-resizing" : ""}${preview?.dark ? " edge-panel--dark" : ""}`} aria-label={t.windowsRegion}>
+    <main className={`edge-panel${left ? " is-left" : ""} ep-work--${workingLook} ep-ext--${externalLook}${open ? " is-open" : ""}${pinned ? " is-pinned" : ""}${resizing ? " is-resizing" : ""}${preview?.dark ? " edge-panel--dark" : ""}`} aria-label={t.windowsRegion}
+      onPointerDownCapture={windowed && !preview ? () => void edgeBringFront().catch(() => undefined) : undefined}>
       <div className="ep-resize" role="separator" aria-orientation="vertical" aria-label={t.edgeResize} title={t.edgeResize}
         onPointerDown={startResize} onPointerMove={moveResize} onPointerUp={endResize} onPointerCancel={endResize} />
       <section className={`ep-away${away ? " is-away" : ""}`} aria-label={t.awayLabel}>
@@ -395,11 +418,30 @@ export function EdgePanel({ preview }: Props) {
             return count ? <span key={state} className={`ep-count ep-count--${state}`}><i className={`ep-dot ep-dot--${state}`} aria-hidden="true" />{count}</span> : null;
           })}
         </strong>
-        <span className="ep-hint">{pinned ? t.edgeHintPinned : t.edgeHint(EDGE_SHORTCUT)}</span>
-        <button type="button" className={`ep-pin${pinned ? " is-on" : ""}`} aria-pressed={pinned} aria-label={pinLabel} title={pinLabel} onClick={togglePin}>
-          <PushPin size={14} weight={pinned ? "fill" : "regular"} aria-hidden="true" />
+        <span className="ep-hint">{windowed ? t.edgeHintWindowed : pinned ? t.edgeHintPinned : t.edgeHint(EDGE_SHORTCUT)}</span>
+        <button type="button" className={`ep-pin ep-font-toggle${fontOpen ? " is-open" : ""}`} aria-expanded={fontOpen} aria-label={t.edgeFont} title={t.edgeFont} onClick={() => setFontOpen((value) => !value)}>
+          <TextAa size={15} weight="bold" aria-hidden="true" />
+        </button>
+        <button type="button" className={`ep-pin ep-mode-window${windowed ? " is-on" : ""}`} aria-pressed={windowed} aria-label={windowLabel} title={windowLabel} onClick={toggleWindow}>
+          <AppWindow size={14} weight={windowed ? "fill" : "regular"} aria-hidden="true" />
+        </button>
+        <button type="button" className={`ep-pin ep-mode-pin${onTop ? " is-on" : ""}`} aria-pressed={onTop} aria-label={pinLabel} title={pinLabel} onClick={togglePin}>
+          <PushPin size={14} weight={onTop ? "fill" : "regular"} aria-hidden="true" />
         </button>
       </header>
+      {fontOpen ? (
+        <div className="ep-font" role="group" aria-label={t.edgeFont}>
+          <button type="button" className="ep-pin" aria-label={t.edgeFontSmaller} title={t.edgeFontSmaller} disabled={font <= EDGE_MIN_FONT} onClick={() => changeFont(-10)}>
+            <Minus size={13} weight="bold" aria-hidden="true" />
+          </button>
+          <input type="range" min={EDGE_MIN_FONT} max={EDGE_MAX_FONT} step={10} value={font} aria-label={t.edgeFont}
+            onChange={(event) => changeFont(Number(event.currentTarget.value) - font)} />
+          <button type="button" className="ep-pin" aria-label={t.edgeFontLarger} title={t.edgeFontLarger} disabled={font >= EDGE_MAX_FONT} onClick={() => changeFont(10)}>
+            <Plus size={13} weight="bold" aria-hidden="true" />
+          </button>
+          <span className="ep-font-value">{font}%</span>
+        </div>
+      ) : null}
       {message ? <p className="ep-message" role="status">{message}</p> : null}
       <div className="ep-rows">
         {sorted.length === 0 ? <p className="ep-empty">{t.edgeEmpty}</p> : sorted.map((item) => {

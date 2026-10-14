@@ -428,8 +428,12 @@ export async function showOrbMenu(options: {
   await menu.popup();
 }
 
-/** Sidebar: pinned (always shown, above every window), width in points, and which screen side. */
-export type EdgeSettings = { pinned: boolean; width: number; left: boolean };
+/** Sidebar: pinned (always shown; above every window, or an ordinary window when `windowed`),
+ * width in points, which screen side, and text size in percent. */
+export type EdgeSettings = { pinned: boolean; windowed: boolean; width: number; left: boolean; font: number };
+export const EDGE_MIN_FONT = 80;
+export const EDGE_MAX_FONT = 160;
+const EDGE_FALLBACK: EdgeSettings = { pinned: false, windowed: false, width: 320, left: false, font: 100 };
 export const EDGE_MIN_WIDTH = 220;
 export const EDGE_MAX_WIDTH = 520;
 export const EDGE_DEFAULT_WIDTH = 320;
@@ -437,15 +441,29 @@ export const clampEdgeWidth = (width: number) =>
   Number.isFinite(width) ? Math.min(EDGE_MAX_WIDTH, Math.max(EDGE_MIN_WIDTH, Math.round(width))) : EDGE_DEFAULT_WIDTH;
 
 export async function getEdgeSettings(): Promise<EdgeSettings> {
-  if (!isTauri()) return { pinned: false, width: EDGE_DEFAULT_WIDTH, left: false };
+  if (!isTauri()) return EDGE_FALLBACK;
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<EdgeSettings>("get_edge_settings");
 }
 
-export async function setEdgePinned(pinned: boolean): Promise<EdgeSettings> {
-  if (!isTauri()) return { pinned, width: EDGE_DEFAULT_WIDTH, left: false };
+/** Slide out on hover (`pinned` false), pinned on top, or an ordinary window (`pinned` + `windowed`). */
+export async function setEdgeMode(pinned: boolean, windowed: boolean): Promise<EdgeSettings> {
+  if (!isTauri()) return { ...EDGE_FALLBACK, pinned, windowed: pinned && windowed };
   const { invoke } = await import("@tauri-apps/api/core");
-  return invoke<EdgeSettings>("set_edge_pinned", { pinned });
+  return invoke<EdgeSettings>("set_edge_mode", { pinned, windowed });
+}
+
+export async function setEdgeFont(percent: number): Promise<EdgeSettings> {
+  if (!isTauri()) return { ...EDGE_FALLBACK, font: percent };
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<EdgeSettings>("set_edge_font", { percent });
+}
+
+/** Window mode: a press on the panel brings it above the windows covering it. */
+export async function edgeBringFront(): Promise<void> {
+  if (!isTauri()) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("edge_bring_front");
 }
 
 /** Live while dragging; `persist` on release. */
@@ -487,11 +505,11 @@ export async function listenEdgePanel(handler: (open: boolean) => void): Promise
   return () => { offShow(); offHide(); };
 }
 
-/** `edge-pin` from the tray menu's pin item, so the sidebar's pin button follows it. */
-export async function listenEdgePin(handler: (pinned: boolean) => void): Promise<() => void> {
+/** `edge-pin` from the tray menu's pin item, so the sidebar's mode buttons follow it. */
+export async function listenEdgePin(handler: (settings: EdgeSettings) => void): Promise<() => void> {
   if (!isTauri()) return () => undefined;
   const { listen } = await import("@tauri-apps/api/event");
-  return listen<boolean>("edge-pin", (event) => handler(event.payload));
+  return listen<EdgeSettings>("edge-pin", (event) => handler(event.payload));
 }
 
 /** `edge-side`: the panel is about to show on the left (`true`) or right screen edge. */
@@ -588,6 +606,12 @@ export async function fetchCachedSnapshots(): Promise<ProviderSnapshot[]> {
   if (!isTauri()) return mockProviderSnapshots();
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<ProviderSnapshot[]>("get_cached_snapshots");
+}
+
+export async function listenSnapshots(handler: (value: ProviderSnapshot[]) => void): Promise<() => void> {
+  if (!isTauri()) return () => undefined;
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<ProviderSnapshot[]>("snapshots-changed", (event) => handler(event.payload));
 }
 
 export async function listenQuotaExtras(handler: (value: QuotaExtras) => void): Promise<() => void> {

@@ -82,14 +82,27 @@ pub struct WidgetPreferences {
     /// Sidebar on the screen's left instead of the right (the edge it was last opened from).
     #[serde(default)]
     pub edge_left: bool,
+    /// With `edge_pinned`: an ordinary window (other windows may cover it, a click brings it back)
+    /// instead of floating above everything (user 10-14: report pages opened behind the pin).
+    #[serde(default)]
+    pub edge_windowed: bool,
+    /// Sidebar text size in percent of the default (page zoom), `EDGE_MIN_FONT..=EDGE_MAX_FONT`.
+    #[serde(default = "default_edge_font")]
+    pub edge_font: u32,
 }
 
 pub const EDGE_MIN_WIDTH: u32 = 220;
 pub const EDGE_MAX_WIDTH: u32 = 520;
 pub const EDGE_DEFAULT_WIDTH: u32 = 320;
+pub const EDGE_MIN_FONT: u32 = 80;
+pub const EDGE_MAX_FONT: u32 = 160;
 
 fn default_edge_width() -> u32 {
     EDGE_DEFAULT_WIDTH
+}
+
+fn default_edge_font() -> u32 {
+    100
 }
 
 fn default_always_on_top() -> bool {
@@ -114,6 +127,8 @@ impl Default for WidgetPreferences {
             edge_pinned: false,
             edge_width: EDGE_DEFAULT_WIDTH,
             edge_left: false,
+            edge_windowed: false,
+            edge_font: default_edge_font(),
         }
     }
 }
@@ -122,6 +137,7 @@ impl WidgetPreferences {
     pub fn normalized(mut self) -> Self {
         self.auto_rotate_seconds = self.auto_rotate_seconds.clamp(5, 300);
         self.edge_width = self.edge_width.clamp(EDGE_MIN_WIDTH, EDGE_MAX_WIDTH);
+        self.edge_font = self.edge_font.clamp(EDGE_MIN_FONT, EDGE_MAX_FONT);
         // Validated against the registry rather than a literal list, so a newly registered
         // provider becomes pinnable without touching this file.
         if !self
@@ -163,5 +179,8 @@ mod tests {
         assert_eq!(value.edge_width, 520);
         let narrow: WidgetPreferences = serde_json::from_str(r#"{"edgeWidth":10}"#).unwrap();
         assert_eq!(narrow.normalized().edge_width, 220);
+        let big: WidgetPreferences = serde_json::from_str(r#"{"edgeFont":400}"#).unwrap();
+        assert!(!big.edge_windowed);
+        assert_eq!(big.normalized().edge_font, 160);
     }
 }

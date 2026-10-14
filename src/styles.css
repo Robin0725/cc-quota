@@ -579,6 +579,13 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; back
 .ep-pin.is-on:hover { background: #2a63d4; }
 .ep-pin.is-on:active { background: #2457bd; }
 .ep-pin:focus-visible { outline: 1.5px solid rgba(47, 111, 237, 0.76); outline-offset: 1px; }
+.ep-pin.is-open { color: var(--ep-text); background: var(--ep-faint); }
+.ep-pin:disabled { opacity: 0.35; cursor: default; }
+.ep-header .ep-pin + .ep-pin { margin-left: -4px; }
+/* Text size (user 10-14): − slider + and the percentage, under the header while "Aa" is open. */
+.ep-font { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; margin: 0 0 8px; padding: 4px 6px; border-radius: 9px; background: var(--ep-faint); }
+.ep-font input[type="range"] { flex: 1 1 auto; min-width: 0; margin: 0; accent-color: #2f6fed; cursor: pointer; }
+.ep-font-value { flex: 0 0 auto; min-width: 34px; text-align: right; color: var(--ep-muted); font-size: 11px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .ep-header strong { flex: 0 0 auto; font-size: 13px; font-weight: 700; letter-spacing: -0.01em; }
 .ep-header .ep-hint { color: var(--ep-muted); font-size: 9px; font-weight: 620; white-space: nowrap; }
 .ep-message { margin: 0 2px 6px; color: #d0452f; font-size: 10px; font-weight: 680; }

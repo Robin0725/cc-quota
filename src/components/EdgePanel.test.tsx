@@ -60,15 +60,36 @@ describe("EdgePanel sidebar controls", () => {
     expect(container.querySelector(".ep-away-note")?.textContent).toBe("电脑不出声 · 手机推送 · 权限送手机");
   });
 
-  it("pin button has two states and changes the hint", () => {
+  it("switches between slide, pinned on top and ordinary window, and changes the hint", () => {
     const { container } = render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now }} />);
-    const pin = container.querySelector(".ep-pin")!;
+    const pin = container.querySelector(".ep-mode-pin")!;
+    const win = container.querySelector(".ep-mode-window")!;
     expect(pin.getAttribute("aria-pressed")).toBe("false");
+    expect(win.getAttribute("aria-pressed")).toBe("false");
     expect(container.querySelector(".ep-hint")?.textContent).toBe("⌃⌥⌘T 开关 · Esc 收起");
     fireEvent.click(pin);
     expect(pin.getAttribute("aria-pressed")).toBe("true");
     expect(container.querySelector(".edge-panel")?.className).toContain("is-pinned");
     expect(container.querySelector(".ep-hint")?.textContent).toBe("已固定在最上层");
+    fireEvent.click(win);
+    expect(win.getAttribute("aria-pressed")).toBe("true");
+    expect(pin.getAttribute("aria-pressed")).toBe("false");
+    expect(container.querySelector(".ep-hint")?.textContent).toBe("普通窗口");
+    fireEvent.click(win);
+    expect(win.getAttribute("aria-pressed")).toBe("false");
+    expect(container.querySelector(".edge-panel")?.className).not.toContain("is-pinned");
+  });
+
+  it("text size steps by 10% between 80% and 160%", () => {
+    const { container } = render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now }} />);
+    expect(container.querySelector(".ep-font")).toBeNull();
+    fireEvent.click(container.querySelector(".ep-font-toggle")!);
+    const [smaller, larger] = Array.from(container.querySelectorAll<HTMLButtonElement>(".ep-font .ep-pin"));
+    for (let i = 0; i < 10; i += 1) fireEvent.click(larger);
+    expect(container.querySelector(".ep-font-value")?.textContent).toBe("160%");
+    expect(larger.disabled).toBe(true);
+    for (let i = 0; i < 10; i += 1) fireEvent.click(smaller);
+    expect(container.querySelector(".ep-font-value")?.textContent).toBe("80%");
   });
 
   it("mirrors itself on the left screen edge", () => {

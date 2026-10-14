@@ -13,6 +13,9 @@
 //!   context menus (101), the screen saver and system alerts still cover it. Leaving, Esc and row
 //!   clicks never hide it; Esc is not claimed at all. ⌃⌥⌘T moves it to the display under the
 //!   cursor.
+//! - **Window** (user 10-14, persisted): shown all the time like Pinned, but on the normal window
+//!   level, so a report page or any other window can cover it; clicking it brings it back to the
+//!   front (it never becomes key, so the page reports the press through `edge_bring_front`).
 //!
 //! The width (220–520 pt) is dragged from the panel's left edge and persisted by the caller.
 //! The window cannot become key, so appearing never steals focus from the app being typed in.
@@ -37,12 +40,15 @@ const EDGE_SLOP: f64 = 1.5;
 /// AppKit window levels (`NSWindowLevel`, see the module doc for why 25).
 const LEVEL_FLOATING: isize = 3;
 const LEVEL_PINNED: isize = 25;
+const LEVEL_NORMAL: isize = 0;
 
 static TOGGLE_REQUEST: AtomicBool = AtomicBool::new(false);
 static ESC_REQUEST: AtomicBool = AtomicBool::new(false);
 static CLOSE_REQUEST: AtomicBool = AtomicBool::new(false);
 static PINNED: AtomicBool = AtomicBool::new(false);
 static PIN_CHANGED: AtomicBool = AtomicBool::new(false);
+/// Pinned on the normal window level (Window mode); only meaningful while `PINNED`.
+static WINDOWED: AtomicBool = AtomicBool::new(false);
 static PANEL_WIDTH: AtomicU32 = AtomicU32::new(EDGE_DEFAULT_WIDTH);
 /// Which side the panel lives on (user 10-14): whichever edge the cursor last opened it from.
 /// Pinned locks it there; the shortcut uses it too.
@@ -282,7 +288,7 @@ pub fn tick(app: &AppHandle, state: &mut EdgeState, cursor: Option<(f64, f64)>, 
     let pinned = PINNED.load(Ordering::SeqCst);
 
     if PIN_CHANGED.swap(false, Ordering::SeqCst) {
-        apply_level(app, pinned);
+        apply_level(app, pinned, pinned && WINDOWED.load(Ordering::SeqCst));
         if pinned {
             if state.open.is_some() {
                 state.open = Some(Opened::Pinned);
@@ -371,16 +377,24 @@ pub fn tick(app: &AppHandle, state: &mut EdgeState, cursor: Option<(f64, f64)>, 
 }
 
 /// Startup values from the preferences; call before `create_window`.
-pub fn init(pinned: bool, width: u32, left: bool) {
+pub fn init(pinned: bool, windowed: bool, width: u32, left: bool) {
     PANEL_WIDTH.store(clamp_width(width as f64), Ordering::SeqCst);
     LEFT.store(left, Ordering::SeqCst);
+    set_mode(pinned, windowed);
+}
+
+/// `pinned` = always shown; `windowed` puts the always-shown panel on the normal window level.
+pub fn set_mode(pinned: bool, windowed: bool) {
+    WINDOWED.store(windowed, Ordering::SeqCst);
     PINNED.store(pinned, Ordering::SeqCst);
     PIN_CHANGED.store(true, Ordering::SeqCst);
 }
 
-pub fn set_pinned(pinned: bool) {
-    PINNED.store(pinned, Ordering::SeqCst);
-    PIN_CHANGED.store(true, Ordering::SeqCst);
+/// Sidebar text size: page zoom of the panel's webview, `percent` of the default.
+pub fn apply_font(app: &AppHandle, percent: u32) {
+    if let Some(window) = app.get_webview_window(EDGE_LABEL) {
+        let _ = window.set_zoom(percent as f64 / 100.0);
+    }
 }
 
 /// Applied by the cursor loop on its next pass (≤ 30 ms), live while dragging.
@@ -396,8 +410,9 @@ pub fn edge_panel_close() {
     CLOSE_REQUEST.store(true, Ordering::SeqCst);
 }
 
-/// Raises the pinned panel above every app window, or puts it back on the floating level.
-fn apply_level(app: &AppHandle, pinned: bool) {
+/// Raises the pinned panel above every app window, puts the Window-mode panel among ordinary
+/// windows, or puts it back on the floating level.
+fn apply_level(app: &AppHandle, pinned: bool, windowed: bool) {
     #[cfg(target_os = "macos")]
     {
         let Some(window) = app.get_webview_window(EDGE_LABEL) else { return };
@@ -406,16 +421,45 @@ fn apply_level(app: &AppHandle, pinned: bool) {
             if ns_window.is_null() {
                 return;
             }
-            let level = if pinned { LEVEL_PINNED } else { LEVEL_FLOATING };
+            let level = if windowed { LEVEL_NORMAL } else if pinned { LEVEL_PINNED } else { LEVEL_FLOATING };
             // SAFETY: `ns_window` is this window's live NSWindow, messaged on the main thread.
             unsafe {
                 let object = &*(ns_window as *mut objc2::runtime::AnyObject);
                 let _: () = objc2::msg_send![object, setLevel: level];
+                if windowed {
+                    let _: () = objc2::msg_send![object, orderFrontRegardless];
+                }
             }
         });
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = (app, pinned);
+    let _ = (app, pinned, windowed);
+}
+
+/// Window mode: a press on the panel (only reaches it where it is not covered) brings it above the
+/// windows covering the rest of it, without taking focus from the app being typed in.
+#[tauri::command]
+pub fn edge_bring_front(app: AppHandle) {
+    if !(PINNED.load(Ordering::SeqCst) && WINDOWED.load(Ordering::SeqCst)) {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let Some(window) = app.get_webview_window(EDGE_LABEL) else { return };
+        let _ = app.run_on_main_thread(move || {
+            let Ok(ns_window) = window.ns_window() else { return };
+            if ns_window.is_null() {
+                return;
+            }
+            // SAFETY: live NSWindow, main thread.
+            unsafe {
+                let object = &*(ns_window as *mut objc2::runtime::AnyObject);
+                let _: () = objc2::msg_send![object, orderFrontRegardless];
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
 }
 
 /// Builds the hidden panel window. Called once from `setup`.
@@ -436,6 +480,9 @@ pub fn create_window(app: &tauri::App) -> tauri::Result<()> {
         .visible_on_all_workspaces(true)
         .build()?;
     let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+    // Said explicitly, AppKit hit-tests the whole frame; left unset, clicks on the see-through panel
+    // background fall to whatever is below (10-14: the wallpaper → macOS "reveal desktop").
+    let _ = window.set_ignore_cursor_events(false);
     #[cfg(target_os = "macos")]
     {
         // Also show beside full-screen apps (NSWindowCollectionBehaviorFullScreenAuxiliary).

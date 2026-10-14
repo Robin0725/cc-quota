@@ -1675,6 +1675,8 @@ async fn fetch_snapshots_for_app(app: &AppHandle, force: bool) -> Vec<ProviderSn
     }
     let _ = update_tray_ui(app, &values);
     let _ = app.emit_to("widget", "snapshots-changed", values.clone());
+    // A sidebar shown at launch (pinned / window) read the still-empty cache: give it the first round.
+    let _ = app.emit_to(edge::EDGE_LABEL, "snapshots-changed", values.clone());
     // Phone mirror for the away-inbox (percentages and reset times only, see inbox_quota.rs).
     inbox_quota::mirror(&values);
     if relays_refreshed {
@@ -1862,6 +1864,8 @@ fn set_preferences(
     next.edge_pinned = previous.edge_pinned;
     next.edge_width = previous.edge_width;
     next.edge_left = previous.edge_left;
+    next.edge_windowed = previous.edge_windowed;
+    next.edge_font = previous.edge_font;
     commit_preferences(&app, &state, &previous, next, true)?;
     Ok(())
 }
@@ -1870,13 +1874,21 @@ fn set_preferences(
 #[serde(rename_all = "camelCase")]
 struct EdgeSettings {
     pinned: bool,
+    windowed: bool,
     width: u32,
     left: bool,
+    font: u32,
 }
 
 impl From<&WidgetPreferences> for EdgeSettings {
     fn from(value: &WidgetPreferences) -> Self {
-        Self { pinned: value.edge_pinned, width: value.edge_width, left: value.edge_left }
+        Self {
+            pinned: value.edge_pinned,
+            windowed: value.edge_pinned && value.edge_windowed,
+            width: value.edge_width,
+            left: value.edge_left,
+            font: value.edge_font,
+        }
     }
 }
 
@@ -1912,10 +1924,22 @@ fn get_edge_settings(state: State<'_, AppState>) -> Result<EdgeSettings, String>
         .map_err(|_| "settings unavailable".into())
 }
 
+/// Slide (`pinned` false), Pinned on top, or Window (`pinned` + `windowed`).
 #[tauri::command]
-fn set_edge_pinned(pinned: bool, state: State<'_, AppState>) -> Result<EdgeSettings, String> {
-    edge::set_pinned(pinned);
-    update_edge_preferences(&state, |value| value.edge_pinned = pinned)
+fn set_edge_mode(pinned: bool, windowed: bool, state: State<'_, AppState>) -> Result<EdgeSettings, String> {
+    let windowed = pinned && windowed;
+    edge::set_mode(pinned, windowed);
+    update_edge_preferences(&state, |value| {
+        value.edge_pinned = pinned;
+        value.edge_windowed = windowed;
+    })
+}
+
+#[tauri::command]
+fn set_edge_font(app: AppHandle, percent: u32, state: State<'_, AppState>) -> Result<EdgeSettings, String> {
+    let settings = update_edge_preferences(&state, |value| value.edge_font = percent)?;
+    edge::apply_font(&app, settings.font);
+    Ok(settings)
 }
 
 /// Live while dragging (`persist: false`), stored on release.
@@ -2003,9 +2027,12 @@ fn handle_tray_menu(app: &AppHandle, id: &str) {
         "pin_edge" => {
             let state = app.state::<AppState>();
             let pinned = state.preferences.lock().map(|value| !value.edge_pinned).unwrap_or(true);
-            edge::set_pinned(pinned);
-            if update_edge_preferences(&state, |value| value.edge_pinned = pinned).is_ok() {
-                let _ = app.emit_to(edge::EDGE_LABEL, "edge-pin", pinned);
+            edge::set_mode(pinned, false);
+            if let Ok(settings) = update_edge_preferences(&state, |value| {
+                value.edge_pinned = pinned;
+                value.edge_windowed = false;
+            }) {
+                let _ = app.emit_to(edge::EDGE_LABEL, "edge-pin", settings);
                 refresh_tray_from_cache_deferred(app);
             }
         }
@@ -2234,9 +2261,11 @@ pub fn run() {
             // Subscribe before the widget's first poll, so early CLI activity is not missed.
             providers::activity::start();
             let _ = apply_lock(app.handle(), preferences.locked);
-            edge::init(preferences.edge_pinned, preferences.edge_width, preferences.edge_left);
+            edge::init(preferences.edge_pinned, preferences.edge_windowed, preferences.edge_width, preferences.edge_left);
             if let Err(error) = edge::create_window(app) {
                 eprintln!("edge panel unavailable: {error}");
+            } else {
+                edge::apply_font(app.handle(), preferences.edge_font);
             }
             if !edge::install_hotkeys() {
                 eprintln!("shortcut {} unavailable", edge::SHORTCUT_LABEL);
@@ -2286,8 +2315,10 @@ pub fn run() {
             claude_windows::focus_terminal_tab,
             hit_test::set_hit_regions,
             edge::edge_panel_close,
+            edge::edge_bring_front,
+            set_edge_font,
             get_edge_settings,
-            set_edge_pinned,
+            set_edge_mode,
             set_edge_width,
             away::get_away_mode,
             away::set_away_mode
