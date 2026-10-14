@@ -783,12 +783,15 @@ button.sub-chip--critical:hover { background: #ad2a1a; }
    and the drifting glow (an absolute child) paints on top. */
 .ep-row[class*="ep-row--tier-"] { --dur-color: #2f6fed; --dur-alpha: var(--dur-a, 0%); background-image: linear-gradient(color-mix(in srgb, var(--dur-color) var(--dur-alpha), transparent), color-mix(in srgb, var(--dur-color) var(--dur-alpha), transparent)); }
 .ep-row--needsYou[class*="ep-row--tier-"] { --dur-color: #d92d1c; }
-.ep-row--approval[class*="ep-row--tier-"] { --dur-color: #f07a10; }
+.ep-row--approval[class*="ep-row--tier-"] { --dur-color: #e3a008; }
+@media (prefers-color-scheme: dark) { .ep-row--approval[class*="ep-row--tier-"] { --dur-color: #f07a10; } }
+.edge-panel.edge-panel--dark .ep-row--approval[class*="ep-row--tier-"] { --dur-color: #f07a10; }
 .ep-row--external[class*="ep-row--tier-"] { --dur-color: #8b5cf6; }
 .ep-row--working[class*="ep-row--tier-"] { --dur-color: #2f6fed; }
 @media (prefers-color-scheme: dark) { .ep-row[class*="ep-row--tier-"] { --dur-alpha: var(--dur-a-dark, 0%); } }
 .edge-panel.edge-panel--dark .ep-row[class*="ep-row--tier-"] { --dur-alpha: var(--dur-a-dark, 0%); }
 .ep-row .ep-state b { font-variant-numeric: tabular-nums; }
-.ep-row .ep-state b.ep-long { color: #b0700c; font-weight: 700; }
-@media (prefers-color-scheme: dark) { .ep-row .ep-state b.ep-long { color: #f0b04a; } }
-.edge-panel.edge-panel--dark .ep-row .ep-state b.ep-long { color: #f0b04a; }
+/* 满 1 小时：深底白字小胶囊，所有状态统一（10-14 用户 窗口栏评审 D1:A） */
+.ep-row .ep-state b.ep-long { margin-left: 3px; padding: 0 5px; border-radius: 6px; color: #fff; background: #2b2f36; font-weight: 700; }
+@media (prefers-color-scheme: dark) { .ep-row .ep-state b.ep-long { color: #1d2026; background: #e9ebef; } }
+.edge-panel.edge-panel--dark .ep-row .ep-state b.ep-long { color: #1d2026; background: #e9ebef; }
