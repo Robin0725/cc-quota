@@ -455,7 +455,6 @@ export function EdgePanel({ preview }: Props) {
             return count ? <span key={state} className={`ep-count ep-count--${state}`}><i className={`ep-dot ep-dot--${state}`} aria-hidden="true" />{count}</span> : null;
           })}
         </strong>
-        <span className="ep-hint">{windowed ? t.edgeHintWindowed : pinned ? t.edgeHintPinned : t.edgeHint(EDGE_SHORTCUT)}</span>
         <button type="button" className={`ep-pin ep-sort-toggle${sort === "project" ? " is-on" : ""}`} aria-pressed={sort === "project"} aria-label={sort === "project" ? t.sortByProject : t.sortByState} title={sort === "project" ? t.sortByProject : t.sortByState} onClick={chooseSort}>
           <FolderSimple size={14} weight={sort === "project" ? "fill" : "regular"} aria-hidden="true" />
         </button>

@@ -62,22 +62,19 @@ describe("EdgePanel sidebar controls", () => {
     expect(container.querySelector(".ep-away-note")?.textContent).toBe("电脑不出声 · 手机推送 · 权限送手机");
   });
 
-  it("switches between slide, pinned on top and ordinary window, and changes the hint", () => {
+  it("switches between slide, pinned on top and ordinary window", () => {
     const { container } = render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now }} />);
     const button = container.querySelector(".ep-mode")!;
     expect(container.querySelectorAll(".ep-mode")).toHaveLength(1);
     expect(button.getAttribute("data-mode")).toBe("slide");
     expect(button.getAttribute("aria-label")).toBe("现在：滑出，点一下换成置顶");
-    expect(container.querySelector(".ep-hint")?.textContent).toBe("⌃⌥⌘T 开关 · Esc 收起");
     fireEvent.click(button);
     expect(button.getAttribute("data-mode")).toBe("pin");
     expect(button.getAttribute("title")).toBe("现在：置顶，点一下换成普通窗口");
     expect(container.querySelector(".edge-panel")?.className).toContain("is-pinned");
-    expect(container.querySelector(".ep-hint")?.textContent).toBe("已固定在最上层");
     fireEvent.click(button);
     expect(button.getAttribute("data-mode")).toBe("window");
     expect(button.getAttribute("aria-label")).toBe("现在：普通窗口，点一下换成滑出");
-    expect(container.querySelector(".ep-hint")?.textContent).toBe("普通窗口");
     fireEvent.click(button);
     expect(button.getAttribute("data-mode")).toBe("slide");
     expect(container.querySelector(".edge-panel")?.className).not.toContain("is-pinned");

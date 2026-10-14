@@ -609,7 +609,7 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; back
 .ep-header .ep-hint { color: var(--ep-muted); font-size: 9px; font-weight: 620; white-space: nowrap; }
 .ep-message { margin: 0 2px 6px; color: #d0452f; font-size: 10px; font-weight: 680; }
 .ep-rows { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 1px; }
-.ep-row { width: 100%; display: flex; align-items: flex-start; gap: 8px; margin: 0; padding: 6px 6px; border: 0; border-radius: 10px; color: inherit; background: transparent; font: inherit; text-align: left; cursor: pointer; }
+.ep-row { width: 100%; display: flex; flex-shrink: 0; align-items: flex-start; gap: 8px; margin: 0; padding: 6px 6px; border: 0; border-radius: 10px; color: inherit; background: transparent; font: inherit; text-align: left; cursor: pointer; }
 .ep-row:hover { background: var(--ep-row-hover); }
 .ep-row:active { background: var(--ep-faint); transform: scale(0.99); }
 .ep-row:focus-visible { outline: 1.5px solid rgba(47, 111, 237, 0.76); outline-offset: -1px; }
