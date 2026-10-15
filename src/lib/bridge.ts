@@ -1,4 +1,4 @@
-import type { ClaudeWindow, ClaudeWindowsReport, FocusTabResult, MachineStatus, ProviderDescriptorDto, ProviderId, ProviderSnapshot, QuotaExtras, WidgetPreferences } from "../types";
+import type { BgJob, ClaudeWindow, ClaudeWindowsReport, FocusTabResult, MachineStatus, ProviderDescriptorDto, ProviderId, ProviderSnapshot, QuotaExtras, WidgetPreferences } from "../types";
 
 const defaultPreferences: WidgetPreferences = { locked: false, alwaysOnTop: true, widgetVisible: false, pinnedProvider: null, autoRotateSeconds: 12, language: "zh-CN" };
 /** The orb's own square (orb + margin). Mutable: the orb has three sizes; see `setOrbBox`. */
@@ -357,7 +357,9 @@ export function resizeCompactWidget(width: number, height: number): Promise<void
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
-type MockSeed = Pick<ClaudeWindow, "tty" | "name" | "state"> & Partial<Omit<ClaudeWindow, "since">> & { ago: number | null };
+/** A mock background job: started `ago` seconds ago, last moved `active` seconds ago (null = unknown). */
+type MockJob = { kind: BgJob["kind"]; ago: number; active: number | null; health?: BgJob["health"] };
+type MockSeed = Pick<ClaudeWindow, "tty" | "name" | "state"> & Partial<Omit<ClaudeWindow, "since" | "jobs">> & { ago: number | null; jobs?: MockJob[] };
 const mockWindowSeeds: MockSeed[] = [
   { tty: "ttys007", name: "总装", state: "needsYou", ago: 3 * 60, background: 2, lastPrompt: "把新做的窗口面板装上，截图给我看" },
   { tty: "ttys003", name: "战斗", state: "needsYou", ago: 11 * 60, lastPrompt: "左上角改成当前页签，照 P5 的样子" },
@@ -370,17 +372,30 @@ const mockWindowSeeds: MockSeed[] = [
   { tty: "ttys002", name: "灵龟庄园", state: "idle", ago: 20 * 60, background: 1 },
 ];
 
-/** Designer mock: nine windows across every state (the real machine runs about this many). */
-export const mockClaudeWindows = (now = nowSeconds()): ClaudeWindow[] => mockWindowSeeds.map((seed, index) => ({
+const buildMockWindows = (seeds: MockSeed[], now: number, pidBase: number): ClaudeWindow[] => seeds.map((seed, index) => ({
   tty: seed.tty,
-  pid: 1000 + index,
+  pid: pidBase + index,
   name: seed.name,
   state: seed.state,
   since: seed.ago === null ? null : now - seed.ago,
   background: seed.background ?? 0,
   external: seed.external ?? null,
   lastPrompt: seed.lastPrompt ?? null,
+  ...(seed.bgHealth ? { bgHealth: seed.bgHealth } : {}),
+  ...(seed.jobs ? { jobs: seed.jobs.map((job) => ({ kind: job.kind, since: now - job.ago, lastActive: job.active === null ? null : now - job.active, health: job.health ?? "ok" })) } : {}),
 }));
+
+/** Designer mock: nine windows across every state (the real machine runs about this many). */
+export const mockClaudeWindows = (now = nowSeconds()): ClaudeWindow[] => buildMockWindows(mockWindowSeeds, now, 1000);
+
+/** 后台 samples (10-16): healthy with three subagents, healthy image run, silent, lost. */
+const mockBackgroundSeeds: MockSeed[] = [
+  { tty: "ttys010", name: "僵尸列车 · 总装", state: "external", external: "子代理", ago: 12 * 60, background: 3, bgHealth: "ok", lastPrompt: "把三块贴图并行切好", jobs: [{ kind: "子代理", ago: 12 * 60, active: 20 }, { kind: "子代理", ago: 9 * 60, active: 90 }, { kind: "子代理", ago: 4 * 60, active: 5 }] },
+  { tty: "ttys011", name: "永夜 · 玩法", state: "external", external: "出图", ago: 24 * 60, background: 1, bgHealth: "ok", lastPrompt: "出一张新手关卡概念图", jobs: [{ kind: "出图", ago: 24 * 60, active: 2 * 60 }] },
+  { tty: "ttys012", name: "九幽 · 美术", state: "external", external: "子代理", ago: 40 * 60, background: 2, bgHealth: "quiet", lastPrompt: "批量切图", jobs: [{ kind: "子代理", ago: 40 * 60, active: 18 * 60, health: "quiet" }, { kind: "命令", ago: 30 * 60, active: 20 }] },
+  { tty: "ttys013", name: "永夜 · 特效", state: "external", external: "Codex", ago: 3 * 60, background: 0, bgHealth: "gone", lastPrompt: "让 Codex 审一下 diff", jobs: [] },
+];
+export const mockBackgroundWindows = (now = nowSeconds()): ClaudeWindow[] => buildMockWindows(mockBackgroundSeeds, now, 2000);
 
 /** Designer-only samples of every tint tier: each busy state at 5 / 20 / 40 min, 1h20 and 2h30. */
 const DURATION_SAMPLE_MINUTES = [5, 20, 40, 80, 150];
@@ -398,7 +413,7 @@ export const mockDurationWindows = (now = nowSeconds()): ClaudeWindow[] =>
     })));
 
 export const mockClaudeWindowsReport = (now = nowSeconds()): ClaudeWindowsReport => ({
-  windows: mockClaudeWindows(now),
+  windows: [...mockClaudeWindows(now), ...mockBackgroundWindows(now)],
   machine: { unity: 1, codex: 2 },
 });
 

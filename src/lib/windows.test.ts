@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it } from "vitest";
-import { mockClaudeWindows } from "./bridge";
-import { DURATION_TIERS, durationTier, edgeModeOf, formatRunTime, groupByProject, isLongRunning, nextEdgeMode, readWindowsSort, writeWindowsSort, clampStripSize, compactWindowSize, dotsPerRow, focusMessage, formatWaitMinutes, listRowCount, machineJobsText, orbBoxSize, readOrbSize, readStripSize, readWindowsMode, shortStateText, sortWindows, stripLayout, windowLabel, windowsSummary, WINDOWS_MODE_KEY, STRIP_SIZE_KEY, writeOrbSize, writeStripSize, writeWindowsMode } from "./windows";
+import { mockBackgroundWindows, mockClaudeWindows } from "./bridge";
+import { bgGroups, bgRecentText, bgSilentSince, isBeforeIdle, stateText, windowKind, DURATION_TIERS, durationTier, edgeModeOf, formatRunTime, groupByProject, isLongRunning, nextEdgeMode, readWindowsSort, writeWindowsSort, clampStripSize, compactWindowSize, dotsPerRow, focusMessage, formatWaitMinutes, listRowCount, machineJobsText, orbBoxSize, readOrbSize, readStripSize, readWindowsMode, shortStateText, sortWindows, stripLayout, windowLabel, windowsSummary, WINDOWS_MODE_KEY, STRIP_SIZE_KEY, writeOrbSize, writeStripSize, writeWindowsMode } from "./windows";
 import type { ClaudeWindow } from "../types";
 
 const now = 1_790_000_000;
@@ -11,7 +11,7 @@ const win = (tty: string, state: ClaudeWindow["state"], since: number | null, na
 describe("Claude windows", () => {
   afterEach(() => window.localStorage.clear());
 
-  it("sorts 等你 → 要批准 → 空闲 → 等外援 → 干活, longest wait first within a state", () => {
+  it("sorts 等你 → 要批准 → 空闲 → 后台 → 干活, longest wait first within a state", () => {
     const sorted = sortWindows([
       win("a", "idle", null, "甲"),
       win("b", "working", now - 60),
@@ -24,6 +24,49 @@ describe("Claude windows", () => {
       win("i", "external", now - 50, "i", { external: "Unity" }),
     ]);
     expect(sorted.map((item) => item.tty)).toEqual(["e", "c", "d", "g", "a", "i", "h", "f", "b"]);
+  });
+
+  it("ranks 等你 → 后台断了 → 后台没动静 → 等批准 → 空闲 → 后台 → 干活, and counts alerts as 等你", () => {
+    const sorted = sortWindows([
+      win("w", "working", now - 60),
+      win("ok", "external", now - 60, "ok", { external: "出图", bgHealth: "ok" }),
+      win("idle", "idle", null),
+      win("ap", "approval", now - 5),
+      win("quiet", "external", now - 600, "quiet", { external: "子代理", bgHealth: "quiet" }),
+      win("gone", "external", now - 100, "gone", { external: "Codex", bgHealth: "gone" }),
+      win("you", "needsYou", now - 10),
+    ]);
+    expect(sorted.map((item) => item.tty)).toEqual(["you", "gone", "quiet", "ap", "idle", "ok", "w"]);
+    expect(windowsSummary(sorted, "zh-CN")).toBe("等你 3");
+    expect(windowsSummary(sorted.filter((item) => item.tty !== "you" && item.tty !== "gone" && item.tty !== "quiet"), "zh-CN")).toBe("等批准 1");
+    const quiet = sorted[2];
+    const gone = sorted[1];
+    expect(stateText(quiet, "zh-CN")).toBe("后台没动静");
+    expect(stateText(gone, "zh-CN")).toBe("后台断了");
+    expect(stateText(quiet, "en")).toBe("bg quiet");
+    expect(stateText(gone, "en")).toBe("bg lost");
+    expect(stateText(sorted[5], "zh-CN")).toBe("后台·出图");
+    expect(shortStateText(quiet, "zh-CN")).toBe("没动静");
+    expect(shortStateText(gone, "zh-CN")).toBe("断了");
+    expect(isBeforeIdle(quiet)).toBe(true);
+    expect(isBeforeIdle(sorted[5])).toBe(false);
+  });
+
+  it("groups background jobs, flags the silent ones and reports the newest sign of life", () => {
+    const jobs = [
+      { kind: "子代理" as const, since: now - 2400, lastActive: now - 1080, health: "quiet" as const },
+      { kind: "子代理" as const, since: now - 600, lastActive: now - 30, health: "ok" as const },
+      { kind: "命令" as const, since: now - 600, lastActive: now - 200, health: "ok" as const },
+    ];
+    expect(bgGroups(jobs, now, "zh-CN")).toEqual([
+      { label: "子代理×2", kind: "子代理", count: 2, quietFor: "18分" },
+      { label: "命令", kind: "命令", count: 1, quietFor: null },
+    ]);
+    expect(bgRecentText(jobs, now, "zh-CN")).toBe("最近 刚动过");
+    expect(bgRecentText([{ ...jobs[2], lastActive: now - 180 }], now, "zh-CN")).toBe("最近 3分前动过");
+    expect(bgRecentText([jobs[0]], now, "zh-CN")).toBeUndefined();
+    expect(bgSilentSince(win("q", "external", now - 2400, "q", { bgHealth: "quiet", jobs }), )).toBe(now - 1080);
+    expect(mockBackgroundWindows(now).map((item) => windowKind(item))).toEqual(["external", "external", "bgQuiet", "bgGone"]);
   });
 
   it("groups by project in rank order with unmatched last, and remembers the sort", () => {
@@ -56,7 +99,7 @@ describe("Claude windows", () => {
     expect(windowLabel(win("t", "approval", now - 180, "宫殿", { background: 1 }), now, "zh-CN")).toBe("宫殿 · 等批准 · 后台 1");
     expect(windowLabel(win("t", "idle", null, "角色设定"), now, "zh-CN")).toBe("角色设定 · 空闲");
     const external = win("t", "external", now - 600, "夜巡", { external: "出图", background: 4 });
-    expect(windowLabel(external, now, "zh-CN")).toBe("夜巡 · 等外援·出图 · 10分 · 后台 4");
+    expect(windowLabel(external, now, "zh-CN")).toBe("夜巡 · 后台·出图 · 10分 · 后台 4");
     expect(shortStateText(external, "zh-CN")).toBe("出图");
   });
 
@@ -68,7 +111,7 @@ describe("Claude windows", () => {
 
   it("summarises the most urgent state and the machine-wide jobs", () => {
     expect(windowsSummary(mockClaudeWindows(now), "zh-CN")).toBe("等你 2");
-    expect(windowsSummary([win("a", "external", now, "a", { external: "Kimi" }), win("b", "idle", null)], "zh-CN")).toBe("等外援 1");
+    expect(windowsSummary([win("a", "external", now, "a", { external: "Kimi" }), win("b", "idle", null)], "zh-CN")).toBe("后台 1");
     expect(windowsSummary([], "zh-CN")).toBe("");
     expect(machineJobsText({ unity: 1, codex: 2 }, "zh-CN")).toBe("全机后台：Unity 1 · Codex 2");
     expect(machineJobsText({ unity: 0, codex: 0 }, "zh-CN")).toBeNull();

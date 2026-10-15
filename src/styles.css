@@ -407,13 +407,17 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; back
 .cw-dot-mark--needsYou { --c: var(--cw-needs-you); }
 .cw-dot-mark--approval { --c: var(--cw-approval); }
 .cw-dot-mark--external { --c: var(--cw-external); }
+.cw-dot-mark--bgQuiet { --c: #e39a12; }
+.cw-dot-mark--bgGone { --c: transparent; box-shadow: inset 0 0 0 1.5px #d92d1c; }
 .cw-dot-mark--working { --c: var(--cw-working); animation: cw-breathe 2.4s ease-in-out infinite; }
 @keyframes cw-breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.42; } }
 .cw-dots { display: flex; flex-wrap: wrap; gap: 5px; }
 .cw-strip .cw-dot { position: relative; width: 10px; height: 10px; flex: 0 0 auto; display: grid; place-items: center; background: var(--c); border-radius: 50%; }
 /* A slightly bigger invisible target than the dot, still inside the gaps. */
 .cw-dot::after { content: ""; position: absolute; inset: -2px; border-radius: 50%; }
-.cw-dot-mark--needsYou.cw-dot, .cw-dot-mark--approval.cw-dot, .cw-dot-mark--external.cw-dot { box-shadow: 0 0 4px color-mix(in srgb, var(--c) 55%, transparent); }
+.cw-dot-mark--needsYou.cw-dot, .cw-dot-mark--approval.cw-dot, .cw-dot-mark--external.cw-dot, .cw-dot-mark--bgQuiet.cw-dot { box-shadow: 0 0 4px color-mix(in srgb, var(--c) 55%, transparent); }
+/* Lost background: a hollow red ring, glowing like 等你 (it needs the user too). */
+.cw-dot-mark--bgGone.cw-dot { box-shadow: inset 0 0 0 1.5px #d92d1c, 0 0 4px rgba(217, 45, 28, 0.55); }
 .cw-strip .cw-dot.is-hovered { box-shadow: 0 0 0 1.5px #fff, 0 0 0 2.5px var(--c); }
 /* Background jobs on a dot: the count printed inside it in white. */
 .cw-dot-count { color: #fff; font-size: 7px; font-weight: 800; line-height: 10px; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; pointer-events: none; }
@@ -447,6 +451,8 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; back
 .cw-row--needsYou .cw-row-state { color: var(--cw-needs-you); }
 .cw-row--approval .cw-row-state { color: #d0650a; }
 .cw-row--external .cw-row-state { color: #7c4dea; }
+.cw-row--bgQuiet .cw-row-state { color: #b8730a; }
+.cw-row--bgGone .cw-row-state { color: #c7483a; }
 .cw-row--working .cw-row-state { color: var(--cw-working); }
 .cw-row--idle .cw-row-name, .cw-row--idle-group .cw-row-name { color: rgba(23, 33, 44, 0.52); }
 .cw-chevron { flex: 0 0 auto; margin-right: 2px; fill: none; stroke: rgba(23, 33, 44, 0.55); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1); }
@@ -795,3 +801,36 @@ button.sub-chip--critical:hover { background: #ad2a1a; }
 .ep-row .ep-state b.ep-long { margin-left: 3px; padding: 0 5px; border-radius: 6px; color: #fff; background: #2b2f36; font-weight: 700; }
 @media (prefers-color-scheme: dark) { .ep-row .ep-state b.ep-long { color: #1d2026; background: #e9ebef; } }
 .edge-panel.edge-panel--dark .ep-row .ep-state b.ep-long { color: #1d2026; background: #e9ebef; }
+
+/* ── 后台 (user 10-16, 拍板 #348 #349): beads, job list, and the amber / red alert rows ─────────
+   Healthy background keeps the violet glow; a silent one (stuck) stops it and turns amber; a lost
+   one (gone) is red. Both alerts rank above permission prompts and count with 等你. */
+.ep-dot--stuck { --c: #e39a12; box-shadow: 0 0 0 2px color-mix(in srgb, #e39a12 30%, transparent); }
+.ep-dot--gone { --c: transparent; box-shadow: inset 0 0 0 2px #d92d1c; }
+.ep-row--stuck { background: color-mix(in srgb, #e39a12 13%, transparent); box-shadow: inset 3px 0 0 #e39a12; }
+.ep-row--gone { background: color-mix(in srgb, #d92d1c 11%, transparent); box-shadow: inset 3px 0 0 #d92d1c; }
+.ep-row--stuck .ep-state { color: #b8730a; }
+.ep-row--gone .ep-state { color: #c7483a; }
+.ep-bglist { display: flex; flex-wrap: wrap; gap: 4px 8px; color: var(--ep-muted); font-size: 10px; font-weight: 600; line-height: 14px; }
+.ep-bglist span { white-space: nowrap; }
+.ep-bglist .warn { color: #b8730a; }
+.ep-bglist .bad { color: #c7483a; }
+@media (prefers-color-scheme: dark) {
+  .ep-row--stuck .ep-state, .ep-bglist .warn { color: #f0b043; }
+  .ep-row--gone .ep-state, .ep-bglist .bad { color: #ff7a66; }
+}
+.edge-panel.edge-panel--dark .ep-row--stuck .ep-state, .edge-panel.edge-panel--dark .ep-bglist .warn { color: #f0b043; }
+.edge-panel.edge-panel--dark .ep-row--gone .ep-state, .edge-panel.edge-panel--dark .ep-bglist .bad { color: #ff7a66; }
+/* One bead per background job, taking turns to glow; transform / opacity only. */
+.ep-beads { flex: 0 0 auto; display: inline-flex; gap: 3px; align-items: center; }
+.ep-beads i { width: 6px; height: 6px; border-radius: 50%; background: #8b5cf6; animation: ep-bead 1.8s ease-in-out infinite; }
+.ep-beads i:nth-child(2) { animation-delay: 0.3s; }
+.ep-beads i:nth-child(3) { animation-delay: 0.6s; }
+.ep-beads i:nth-child(4) { animation-delay: 0.9s; }
+.ep-beads i.warn { background: #e39a12; animation: none; }
+.ep-beads i.bad { background: transparent; box-shadow: inset 0 0 0 1.5px #d92d1c; animation: none; }
+.ep-beads em { color: var(--ep-muted); font-size: 9px; font-style: normal; font-weight: 700; line-height: 12px; }
+@keyframes ep-bead { 0%, 100% { transform: scale(0.65); opacity: 0.35; } 40% { transform: scale(1); opacity: 1; } }
+/* Panel slid away = nothing to watch, like the aurora. */
+.edge-panel:not(.is-open) .ep-beads i { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) { .ep-beads i { animation: none; } }

@@ -7,7 +7,7 @@ import { clampPercent, isSnapshotDisplayable, quotaTier } from "../lib/format";
 import { dailyQuota, formatBalance, shownRelays, useMinuteNow, windowCountdown } from "../lib/countdown";
 import { ExpiryPicker, SubscriptionChip } from "./Subscription";
 import { copy, normalizeLanguage } from "../lib/i18n";
-import { DURATION_TIERS, durationTier, edgeModeOf, focusMessage, formatRunTime, groupByProject, isLongRunning, nextEdgeMode, showsDuration, isCodexWindow, machineJobsText, readWindowsSort, sortWindows, stateText, WINDOWS_POLL_MS, writeWindowsSort, type WindowsSort } from "../lib/windows";
+import { bgGroups, bgRecentText, bgSilentSince, DURATION_TIERS, durationTier, edgeModeOf, focusMessage, formatRunTime, groupByProject, isLongRunning, nextEdgeMode, showsDuration, isCodexWindow, machineJobsText, readWindowsSort, sortWindows, stateText, summaryState, windowKind, WINDOWS_POLL_MS, writeWindowsSort, type WindowsSort } from "../lib/windows";
 import type { ClaudeWindow, ClaudeWindowState, ClaudeWindowsReport, Language, ProviderDescriptorDto, ProviderSnapshot, QuotaExtras, UsageWindow } from "../types";
 
 /** Matches `edge::SHORTCUT_LABEL` in Rust. */
@@ -203,9 +203,42 @@ function RowLayer({ look }: { look: WorkingLook }) {
   return look === "aurora" ? <span className="ep-aurora" aria-hidden="true" /> : null;
 }
 
+/** Second line of a background row: what is running, which part went silent, and when anything last moved. */
+function BgList({ item, nowSeconds, language }: { item: ClaudeWindow; nowSeconds: number; language: Language }) {
+  const t = copy[language];
+  if (item.bgHealth === "gone") return <span className="ep-bglist"><span className="bad">{t.bgGoneLine(item.external ?? "")}</span></span>;
+  const jobs = item.jobs ?? [];
+  const groups = bgGroups(jobs, nowSeconds, language);
+  const recent = bgRecentText(jobs, nowSeconds, language);
+  return (
+    <span className="ep-bglist">
+      {groups.map((group) => group.quietFor ? <span key={group.kind} className="warn">{t.bgQuietFor(group.label, group.quietFor)}</span> : <span key={group.kind}>{group.label}</span>)}
+      {recent ? <span>{recent}</span> : null}
+    </span>
+  );
+}
+
+const MAX_BEADS = 4;
+
+/** One bead per background job (at most four, then "+N"): violet and pulsing, amber and still when silent, a red ring when lost. */
+function Beads({ item }: { item: ClaudeWindow }) {
+  const gone = item.bgHealth === "gone";
+  const jobs = item.jobs ?? [];
+  const count = gone ? 1 : jobs.length;
+  if (count === 0) return null;
+  const shown = Math.min(count, MAX_BEADS);
+  return (
+    <span className="ep-beads" aria-hidden="true">
+      {Array.from({ length: shown }, (_, index) => <i key={index} className={gone ? "bad" : jobs[index]?.health === "quiet" ? "warn" : undefined} />)}
+      {count > MAX_BEADS ? <em>+{count - MAX_BEADS}</em> : null}
+    </span>
+  );
+}
+
 /** Header tallies, most urgent first; idle windows only count toward the total. */
 const COUNTED: ClaudeWindowState[] = ["needsYou", "approval", "external", "working"];
-const counts = (windows: ClaudeWindow[], state: ClaudeWindowState) => windows.filter((item) => item.state === state).length;
+/** Silent or lost background windows count with 等你 (red). */
+const counts = (windows: ClaudeWindow[], state: ClaudeWindowState) => windows.filter((item) => summaryState(item) === state).length;
 
 const PREVIEW_LAUNCH = [
   { id: "不渡", menu: true, lines: [{ name: "灵龟庄园", paused: false, color: "#E4FFFF" }, { name: "总装", paused: false, color: "" }, { name: "皮影", paused: true, color: "" }] },
@@ -331,7 +364,7 @@ export function EdgePanel({ preview }: Props) {
 
   const sorted = useMemo(() => sortWindows(report.windows), [report.windows]);
   const groups = useMemo(() => (sort === "project" ? groupByProject(report.windows) : []), [report.windows, sort]);
-  const waiting = sorted.filter((item) => item.state === "needsYou").length;
+  const waiting = sorted.filter((item) => summaryState(item) === "needsYou").length;
   const machineLine = machineJobsText(report.machine, language);
 
   const activate = (tty: string) => {
@@ -412,22 +445,26 @@ export function EdgePanel({ preview }: Props) {
 
   const modeLabel = t.edgeModeLabel(t.edgeModeName[mode], t.edgeModeName[nextEdgeMode(mode)]);
   const renderRow = (item: ClaudeWindow) => {
-          const minutes = showsDuration(item.state) ? formatRunTime(item.since, nowSeconds, language) : null;
-          const tier = durationTier(item.state, item.since, nowSeconds);
+          const kind = windowKind(item);
+          const alert = kind === "bgQuiet" || kind === "bgGone";
+          const jobs = item.jobs ?? [];
+          const bgRow = item.state === "external" && (jobs.length > 0 || kind === "bgGone");
+          const minutes = showsDuration(item.state) ? formatRunTime(alert ? bgSilentSince(item) : item.since, nowSeconds, language) : null;
+          const tier = alert ? 0 : durationTier(item.state, item.since, nowSeconds);
           const tint = tier > 0 ? DURATION_TIERS[tier - 1] : null;
           const tintStyle = tint ? ({ "--dur-a": `${Math.round(tint.light * 100)}%`, "--dur-a-dark": `${Math.round(tint.dark * 100)}%` } as CSSProperties) : undefined;
           return (
-            <button type="button" key={item.tty} className={`ep-row ep-row--${item.state}${tint ? ` ep-row--tier-${tier}` : ""}`} style={tintStyle} onClick={() => activate(item.tty)}>
-              {item.state === "working" ? <RowLayer look={workingLook} /> : item.state === "external" ? <RowLayer look={externalLook} /> : null}
-              <i className={`ep-dot ep-dot--${item.state}`} aria-hidden="true" />
+            <button type="button" key={item.tty} className={`ep-row ep-row--${kind === "bgQuiet" ? "stuck" : kind === "bgGone" ? "gone" : item.state}${tint ? ` ep-row--tier-${tier}` : ""}`} style={tintStyle} title={bgRow && item.lastPrompt ? item.lastPrompt : undefined} onClick={() => activate(item.tty)}>
+              {item.state === "working" ? <RowLayer look={workingLook} /> : kind === "external" ? <RowLayer look={externalLook} /> : null}
+              <i className={`ep-dot ep-dot--${kind === "bgQuiet" ? "stuck" : kind === "bgGone" ? "gone" : item.state}`} aria-hidden="true" />
               <span className="ep-main">
                 <span className="ep-line">
                   {isCodexWindow(item) ? <span className="ep-agent">Codex</span> : null}
                   <strong>{item.name}</strong>
-                  <span className="ep-state">{stateText(item, language)}{minutes ? <b className={isLongRunning(item.state, item.since, nowSeconds) ? "ep-long" : undefined}>{minutes}</b> : null}</span>
-                  {item.background > 0 ? <span className="ep-pill">{t.windowsBackground(item.background)}</span> : null}
+                  <span className="ep-state">{stateText(item, language)}{minutes ? <b className={isLongRunning(item.state, alert ? bgSilentSince(item) : item.since, nowSeconds) ? "ep-long" : undefined}>{minutes}</b> : null}</span>
+                  {bgRow ? <Beads item={item} /> : item.background > 0 ? <span className="ep-pill">{t.windowsBackground(item.background)}</span> : null}
                 </span>
-                {item.lastPrompt ? <span className="ep-prompt">{item.lastPrompt}</span> : null}
+                {bgRow ? <BgList item={item} nowSeconds={nowSeconds} language={language} /> : item.lastPrompt ? <span className="ep-prompt">{item.lastPrompt}</span> : null}
               </span>
             </button>
           );

@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { EdgePanel } from "./EdgePanel";
-import { mockClaudeWindowsReport, mockProviderDescriptors, mockProviderSnapshots, mockQuotaExtras } from "../lib/bridge";
+import { mockBackgroundWindows, mockClaudeWindows, mockClaudeWindowsReport, mockProviderDescriptors, mockProviderSnapshots, mockQuotaExtras } from "../lib/bridge";
 
 const now = 1_790_000_000;
 
@@ -11,7 +11,7 @@ describe("EdgePanel", () => {
   afterEach(cleanup);
 
   it("lists every window in urgency order with background, external detail and last instruction", () => {
-    const { container } = render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now }} />);
+    const { container } = render(<EdgePanel preview={{ report: { windows: mockClaudeWindows(now), machine: { unity: 1, codex: 2 } }, nowSeconds: now }} />);
     const counts = container.querySelector(".ep-counts")!;
     expect(counts.getAttribute("title")).toBe("终端 9 · 等你 2");
     expect([...counts.querySelectorAll(".ep-count")].map((item) => [item.className.replace("ep-count", "").trim(), item.textContent])).toEqual([["", "9"], ["ep-count--needsYou", "2"], ["ep-count--approval", "1"], ["ep-count--external", "2"], ["ep-count--working", "2"]]);
@@ -20,11 +20,49 @@ describe("EdgePanel", () => {
     expect(rows[0].querySelector("strong")?.textContent).toBe("战斗");
     expect(rows[2].querySelector("strong")?.textContent).toBe("宫殿");
     expect(rows[3].querySelector("strong")?.textContent).toBe("灵龟庄园");
-    expect(rows[5].querySelector(".ep-state")?.textContent).toBe("等外援·出图14分");
+    expect(rows[5].querySelector(".ep-state")?.textContent).toBe("后台·出图14分");
     expect(rows[5].querySelector(".ep-pill")?.textContent).toBe("后台 4");
     expect(rows[5].querySelector(".ep-prompt")?.textContent).toBe("第三段地面贴图重画，照 N2 的水彩");
     expect(container.querySelector(".ep-footer")?.textContent).toBe("全机后台：Unity 1 · Codex 2");
     expect(container.querySelector(".edge-panel")?.className).toContain("is-open");
+  });
+
+  it("ranks lost and silent background first, shows beads and the job list, and counts alerts as 等你", () => {
+    const { container } = render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now }} />);
+    expect(container.querySelector(".ep-counts")?.getAttribute("title")).toBe("终端 13 · 等你 4");
+    const rows = [...container.querySelectorAll(".ep-row")];
+    const names = rows.map((row) => row.querySelector("strong")?.textContent);
+    // 等你 (2, oldest first) → 后台断了 → 后台没动静 → 等批准 → 空闲 → 后台 → 干活
+    expect(names.slice(0, 5)).toEqual(["战斗", "总装", "永夜 · 特效", "九幽 · 美术", "宫殿"]);
+    const gone = rows[2];
+    expect(gone.className).toContain("ep-row--gone");
+    expect(gone.querySelector(".ep-state")?.textContent).toBe("后台断了3分");
+    expect(gone.querySelector(".ep-aurora")).toBeNull();
+    expect(gone.querySelector(".ep-beads i.bad")).not.toBeNull();
+    expect(gone.querySelector(".ep-bglist")?.textContent).toBe("Codex 没了，没叫醒窗口");
+    const stuck = rows[3];
+    expect(stuck.className).toContain("ep-row--stuck");
+    expect(stuck.querySelector(".ep-aurora")).toBeNull();
+    expect(stuck.querySelector(".ep-state")?.textContent).toBe("后台没动静18分");
+    expect(stuck.querySelectorAll(".ep-beads i")).toHaveLength(2);
+    expect(stuck.querySelectorAll(".ep-beads i.warn")).toHaveLength(1);
+    expect(stuck.querySelector(".ep-bglist .warn")?.textContent).toBe("子代理 18分没动");
+    expect(stuck.getAttribute("title")).toBe("批量切图");
+    const healthy = rows.find((row) => row.querySelector("strong")?.textContent === "僵尸列车 · 总装")!;
+    expect(healthy.querySelector(".ep-aurora")).not.toBeNull();
+    expect(healthy.querySelector(".ep-state")?.textContent).toBe("后台·子代理12分");
+    expect(healthy.querySelectorAll(".ep-beads i")).toHaveLength(3);
+    expect(healthy.querySelector(".ep-bglist")?.textContent).toBe("子代理×3最近 刚动过");
+    expect(healthy.querySelector(".ep-prompt")).toBeNull();
+    expect(healthy.getAttribute("title")).toBe("把三块贴图并行切好");
+  });
+
+  it("caps beads at four and spells out the rest", () => {
+    const [base] = mockBackgroundWindows(now);
+    const jobs = Array.from({ length: 6 }, (_, index) => ({ kind: "子代理" as const, since: now - 600, lastActive: now - index, health: "ok" as const }));
+    const { container } = render(<EdgePanel preview={{ report: { windows: [{ ...base, jobs }], machine: { unity: 0, codex: 0 } }, nowSeconds: now }} />);
+    expect(container.querySelectorAll(".ep-beads i")).toHaveLength(4);
+    expect(container.querySelector(".ep-beads em")?.textContent).toBe("+2");
   });
 
   it("marks Codex windows with a small tag before the name", () => {

@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { ClaudeWindowsStrip } from "./ClaudeWindowsStrip";
-import { mockClaudeWindows } from "../lib/bridge";
+import { mockBackgroundWindows, mockClaudeWindows } from "../lib/bridge";
 import type { WindowsMode } from "../lib/windows";
 
 const now = 1_790_000_000;
@@ -84,6 +84,25 @@ describe("ClaudeWindowsStrip", () => {
     expect(opened).toHaveLength(10);
     expect(opened[4].className).toContain("cw-row--idle");
     expect(opened[0].textContent).toBe("战斗等你11分");
+  });
+
+  it("background alerts: silent is amber, lost is a red ring, both sort first and count as 等你", () => {
+    const windows = [...mockClaudeWindows(now), ...mockBackgroundWindows(now)];
+    const { container, rerender } = render(<ClaudeWindowsStrip {...base({ windows })} />);
+    const dots = [...container.querySelectorAll<HTMLButtonElement>(".cw-dot")];
+    expect(dots).toHaveLength(13);
+    expect(dots.slice(0, 4).map((dot) => /cw-dot-mark--(\w+)/.exec(dot.className)?.[1])).toEqual(["needsYou", "needsYou", "bgGone", "bgQuiet"]);
+    expect(dots[2].getAttribute("title")).toBe("永夜 · 特效 · 后台断了 · 3分");
+    expect(dots[3].getAttribute("title")).toBe("九幽 · 美术 · 后台没动静 · 18分 · 后台 2");
+    expect(container.querySelector(".cw-caption")?.textContent).toBe("等你 4");
+    rerender(<ClaudeWindowsStrip {...base({ windows, mode: "list" })} />);
+    const rows = [...container.querySelectorAll(".cw-row")];
+    expect(rows[2].className).toContain("cw-row--bgGone");
+    expect(rows[2].querySelector(".cw-row-state")?.textContent).toBe("断了3分");
+    expect(rows[3].className).toContain("cw-row--bgQuiet");
+    expect(rows[3].querySelector(".cw-row-state")?.textContent).toBe("没动静18分");
+    // A healthy background row shows its tag, as before.
+    expect(rows.some((row) => row.querySelector(".cw-row-state")?.textContent?.startsWith("子代理"))).toBe(true);
   });
 
   it("the toggle switches modes and a message overrides the caption", () => {

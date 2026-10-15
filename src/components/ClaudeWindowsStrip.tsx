@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { copy } from "../lib/i18n";
-import { clampStripSize, isBeforeIdle, formatWaitMinutes, isCodexWindow, machineJobsText, shortStateText, showsMinutes, sortWindows, windowLabel, windowsSummary, type StripLayout, type StripSize, type WindowsMode } from "../lib/windows";
+import { bgSilentSince, clampStripSize, isBeforeIdle, formatWaitMinutes, isCodexWindow, machineJobsText, shortStateText, showsMinutes, sortWindows, windowKind, windowLabel, windowsSummary, type StripLayout, type StripSize, type WindowsMode } from "../lib/windows";
 import type { ClaudeWindow, Language, MachineJobs } from "../types";
 
 interface Props {
@@ -55,8 +55,8 @@ export function ClaudeWindowsStrip({ windows, machine, nowSeconds, language, mod
   const t = copy[language];
   const [hovered, setHovered] = useState<string | null>(initialHovered);
   const sorted = useMemo(() => sortWindows(windows), [windows]);
-  const before = sorted.filter((item) => item.state !== "idle" && isBeforeIdle(item.state));
-  const after = sorted.filter((item) => item.state !== "idle" && !isBeforeIdle(item.state));
+  const before = sorted.filter((item) => item.state !== "idle" && isBeforeIdle(item));
+  const after = sorted.filter((item) => item.state !== "idle" && !isBeforeIdle(item));
   const idle = sorted.filter((item) => item.state === "idle");
   const hoveredWindow = hovered ? sorted.find((item) => item.tty === hovered) ?? null : null;
   const machineLine = machineJobsText(machine, language);
@@ -112,11 +112,12 @@ export function ClaudeWindowsStrip({ windows, machine, nowSeconds, language, mod
       : t.windowsCount(sorted.length));
 
   const row = (item: ClaudeWindow) => {
-    const minutes = showsMinutes(item.state) ? formatWaitMinutes(item.since, nowSeconds, language) : null;
+    const kind = windowKind(item);
+    const minutes = showsMinutes(item.state) ? formatWaitMinutes(bgSilentSince(item), nowSeconds, language) : null;
     const label = windowLabel(item, nowSeconds, language);
     return (
-      <button type="button" key={item.tty} className={`cw-row cw-row--${item.state}`} aria-label={label} title={label} onClick={() => activate(item.tty)}>
-        <i className={`cw-dot-mark cw-dot-mark--${item.state}`} aria-hidden="true" />
+      <button type="button" key={item.tty} className={`cw-row cw-row--${kind}`} aria-label={label} title={label} onClick={() => activate(item.tty)}>
+        <i className={`cw-dot-mark cw-dot-mark--${kind}`} aria-hidden="true" />
         {isCodexWindow(item) ? <span className="cw-agent">Codex</span> : null}
         <span className="cw-row-name">{item.name}</span>
         <span className="cw-row-state">{shortStateText(item, language)}{minutes ? <b>{minutes}</b> : null}</span>
@@ -145,7 +146,7 @@ export function ClaudeWindowsStrip({ windows, machine, nowSeconds, language, mod
                 <button
                   type="button"
                   key={item.tty}
-                  className={`cw-dot cw-dot-mark cw-dot-mark--${item.state}${isCodexWindow(item) ? " cw-dot--codex" : ""}${hovered === item.tty ? " is-hovered" : ""}`}
+                  className={`cw-dot cw-dot-mark cw-dot-mark--${windowKind(item)}${isCodexWindow(item) ? " cw-dot--codex" : ""}${hovered === item.tty ? " is-hovered" : ""}`}
                   aria-label={label}
                   title={label}
                   onMouseEnter={() => setHovered(item.tty)}

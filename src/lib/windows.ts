@@ -1,4 +1,4 @@
-import type { ClaudeWindow, ClaudeWindowState, FocusTabResult, Language, MachineJobs } from "../types";
+import type { BgJob, ClaudeWindow, ClaudeWindowState, FocusTabResult, Language, MachineJobs } from "../types";
 import { copy } from "./i18n";
 
 /** Strip display mode: A = one dot per window, B = one row per window. */
@@ -16,9 +16,31 @@ export const STRIP_SIZE_KEY = "cc-quota:strip-size";
 export const WINDOWS_SORT_KEY = "cc-quota:windows-sort";
 export const WINDOWS_POLL_MS = 2_000;
 
-/** Order (user 10-14): waiting on you, permission prompts, then idle (free to take a job), external jobs, and plain work last. */
-const STATE_RANK: Record<ClaudeWindowState, number> = { needsYou: 0, approval: 1, idle: 2, external: 3, working: 4 };
+/** What a row looks like: the hook state, except a background window can be silent or lost. */
+export type WindowKind = ClaudeWindowState | "bgQuiet" | "bgGone";
+
+export function windowKind(item: ClaudeWindow): WindowKind {
+  if (item.state === "external") {
+    if (item.bgHealth === "gone") return "bgGone";
+    if (item.bgHealth === "quiet") return "bgQuiet";
+  }
+  return item.state;
+}
+
+/** True for a background window that needs the user (jobs silent or lost): red in the counts. */
+export function isBgAlert(item: ClaudeWindow): boolean {
+  const kind = windowKind(item);
+  return kind === "bgQuiet" || kind === "bgGone";
+}
+
+/** Order (user 10-16): waiting on you, background lost, background silent, permission prompts, idle (free to take a job), healthy background, plain work last. */
+const KIND_RANK: Record<WindowKind, number> = { needsYou: 0, bgGone: 1, bgQuiet: 2, approval: 3, idle: 4, external: 5, working: 6 };
 export const STATE_ORDER: ClaudeWindowState[] = ["needsYou", "approval", "external", "working", "idle"];
+
+/** The header / summary bucket of a window: silent or lost background counts as "needs you". */
+export function summaryState(item: ClaudeWindow): ClaudeWindowState {
+  return isBgAlert(item) ? "needsYou" : item.state;
+}
 
 /**
  * Urgency order; within a state the one that has waited longest comes first (oldest `since`),
@@ -26,7 +48,7 @@ export const STATE_ORDER: ClaudeWindowState[] = ["needsYou", "approval", "extern
  */
 export function sortWindows(windows: ClaudeWindow[]): ClaudeWindow[] {
   return [...windows].sort((a, b) =>
-    STATE_RANK[a.state] - STATE_RANK[b.state]
+    KIND_RANK[windowKind(a)] - KIND_RANK[windowKind(b)]
     || (a.since ?? Number.POSITIVE_INFINITY) - (b.since ?? Number.POSITIVE_INFINITY)
     || a.name.localeCompare(b.name, "zh-CN")
     || a.tty.localeCompare(b.tty));
@@ -55,9 +77,18 @@ export function nextEdgeMode(mode: EdgeMode): EdgeMode {
   return mode === "slide" ? "pin" : mode === "pin" ? "window" : "slide";
 }
 
-/** Which side of the idle fold a state sits on: rows ranked before idle, and the rest. */
-export function isBeforeIdle(state: ClaudeWindowState): boolean {
-  return STATE_RANK[state] < STATE_RANK.idle;
+/** Which side of the idle fold a window sits on: rows ranked before idle, and the rest. */
+export function isBeforeIdle(item: ClaudeWindow): boolean {
+  return KIND_RANK[windowKind(item)] < KIND_RANK.idle;
+}
+
+/** Whole minutes helper input: when a silent background window went silent, or when a lost one vanished. */
+export function bgSilentSince(item: ClaudeWindow): number | null {
+  const kind = windowKind(item);
+  if (kind === "bgGone") return item.since;
+  if (kind !== "bgQuiet") return item.since;
+  const silent = (item.jobs ?? []).filter((job) => job.health === "quiet").map((job) => job.lastActive ?? job.since);
+  return silent.length > 0 ? Math.min(...silent) : item.since;
 }
 
 /**
@@ -103,15 +134,52 @@ export function formatRunTime(since: number | null, nowSeconds: number, language
   return hours >= 10 || rest === 0 ? `${hours}${unit.h}` : `${hours}${unit.h}${rest}${unit.m}`;
 }
 
-/** Full state words, e.g. "等你" or "等外援·出图". */
+/** Full state words, e.g. "等你", "后台·出图", "后台没动静" or "后台断了". */
 export function stateText(item: ClaudeWindow, language: Language): string {
   const t = copy[language];
+  const kind = windowKind(item);
+  if (kind === "bgGone") return t.bgGone;
+  if (kind === "bgQuiet") return t.bgQuiet;
   return item.state === "external" && item.external ? t.windowExternal(item.external) : t.windowState[item.state];
 }
 
-/** Compact state words for a narrow row: the external tag alone ("出图") stands for 等外援. */
+/** Compact state words for a narrow row: the external tag alone ("出图") stands for 后台. */
 export function shortStateText(item: ClaudeWindow, language: Language): string {
-  return item.state === "external" && item.external ? item.external : copy[language].windowStateShort[item.state];
+  const t = copy[language];
+  const kind = windowKind(item);
+  if (kind === "bgGone") return t.bgGoneShort;
+  if (kind === "bgQuiet") return t.bgQuietShort;
+  return item.state === "external" && item.external ? item.external : t.windowStateShort[item.state];
+}
+
+/** One group of the second row: jobs of a kind, e.g. "子代理×3", amber with "18分没动" when one is silent. */
+export interface BgGroup { label: string; kind: string; count: number; quietFor: string | null }
+
+export function bgGroups(jobs: BgJob[], nowSeconds: number, language: Language): BgGroup[] {
+  const order: string[] = [];
+  const by = new Map<string, BgJob[]>();
+  for (const job of jobs) {
+    if (!by.has(job.kind)) { order.push(job.kind); by.set(job.kind, []); }
+    by.get(job.kind)!.push(job);
+  }
+  return order.map((kind) => {
+    const list = by.get(kind)!;
+    const silent = list.filter((job) => job.health === "quiet").map((job) => job.lastActive ?? job.since);
+    return {
+      label: list.length > 1 ? `${kind}×${list.length}` : kind,
+      kind,
+      count: list.length,
+      quietFor: silent.length > 0 ? formatWaitMinutes(Math.min(...silent), nowSeconds, language) : null,
+    };
+  });
+}
+
+/** "最近 刚动过" / "最近 3分前动过": the newest sign of life among healthy jobs; `undefined` when none is known. */
+export function bgRecentText(jobs: BgJob[], nowSeconds: number, language: Language): string | undefined {
+  const times = jobs.filter((job) => job.health !== "quiet").map((job) => job.lastActive).filter((value): value is number => value !== null);
+  if (times.length === 0) return undefined;
+  const text = formatWaitMinutes(Math.max(...times), nowSeconds, language);
+  return copy[language].bgRecent(text === "刚刚" || text === "now" ? null : text);
 }
 
 /** Tooltip / caption text, e.g. "总装 · 等你 · 3分 · 后台 2". */
@@ -122,7 +190,7 @@ export function isCodexWindow(item: ClaudeWindow): boolean {
 
 export function windowLabel(item: ClaudeWindow, nowSeconds: number, language: Language): string {
   const t = copy[language];
-  const minutes = showsMinutes(item.state) ? formatWaitMinutes(item.since, nowSeconds, language) : null;
+  const minutes = showsMinutes(item.state) ? formatWaitMinutes(bgSilentSince(item), nowSeconds, language) : null;
   const background = item.background > 0 ? t.windowsBackground(item.background) : null;
   return [isCodexWindow(item) ? "Codex" : null, item.name, stateText(item, language), minutes, background].filter(Boolean).join(" · ");
 }
@@ -131,7 +199,7 @@ export function windowLabel(item: ClaudeWindow, nowSeconds: number, language: La
 export function windowsSummary(windows: ClaudeWindow[], language: Language): string {
   const t = copy[language];
   for (const state of STATE_ORDER) {
-    const count = windows.filter((item) => item.state === state).length;
+    const count = windows.filter((item) => summaryState(item) === state).length;
     if (count > 0) return t.windowsSummary(state, count);
   }
   return "";

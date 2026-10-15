@@ -11,8 +11,10 @@
 //! ignored, and a file older than the process on its tty (a previous session's leftovers) is
 //! ignored too. On top of the hook state, the process tree under each `claude` adds:
 //! - a background count (subagents + long-running shells), and
-//! - "等外援" (waiting on an external long job: codex exec, Unity batchmode, kimi, model
-//!   generation, budu-build) when the hook itself is not waiting on the user.
+//! - "后台" (state id `external`: the main window is waiting on background work — subagents,
+//!   long shell commands, codex exec, Unity batchmode, kimi, model generation, budu-build — when
+//!   the hook itself is not waiting on the user), with a per-job list (`jobs`) and a health flag
+//!   (`bgHealth`: ok / quiet / gone) so a stuck or vanished background job is visible.
 //!
 //! Clicking a window brings its Terminal.app tab to the front through AppleScript.
 
@@ -61,20 +63,54 @@ pub const STATE_EXTERNAL: &str = "external";
 pub const STATE_WORKING: &str = "working";
 pub const STATE_IDLE: &str = "idle";
 
-/// 等外援 detail tags, most specific first (the order decides which one a window shows).
+/// 后台 detail tags, most specific first (the order decides which one a window shows).
 pub const TAG_BUILD: &str = "打包";
 pub const TAG_MODEL: &str = "建模";
 pub const TAG_IMAGE: &str = "出图";
 pub const TAG_UNITY: &str = "Unity";
 pub const TAG_KIMI: &str = "Kimi";
 pub const TAG_CODEX: &str = "Codex";
-const TAG_ORDER: [&str; 6] = [
-    TAG_BUILD, TAG_MODEL, TAG_IMAGE, TAG_UNITY, TAG_KIMI, TAG_CODEX,
+/// Job kinds without a specific tag: a subagent, or a plain long shell command.
+pub const TAG_SUBAGENT: &str = "子代理";
+pub const TAG_COMMAND: &str = "命令";
+const TAG_ORDER: [&str; 8] = [
+    TAG_BUILD,
+    TAG_MODEL,
+    TAG_IMAGE,
+    TAG_UNITY,
+    TAG_KIMI,
+    TAG_CODEX,
+    TAG_SUBAGENT,
+    TAG_COMMAND,
 ];
+
+fn tag_rank(tag: &str) -> usize {
+    TAG_ORDER
+        .iter()
+        .position(|item| *item == tag)
+        .unwrap_or(TAG_ORDER.len())
+}
+
+/// Health ids of a background job / window.
+pub const HEALTH_OK: &str = "ok";
+pub const HEALTH_QUIET: &str = "quiet";
+pub const HEALTH_GONE: &str = "gone";
+
+/// A background job with no sign of life for this many minutes is "quiet" (probably stuck).
+pub const BG_QUIET_MINUTES: i64 = 15;
+/// Image / model generation legitimately runs silent for long stretches, so it gets longer.
+pub const BG_QUIET_SLOW_MINUTES: i64 = 30;
+/// After the jobs vanish without the window being woken, wait this long before calling it "gone".
+pub const BG_GONE_AFTER_SECONDS: i64 = 180;
+/// How often a subagent whose transcript was not found is searched for again.
+const TRANSCRIPT_RETRY_SECONDS: i64 = 30;
+/// A shell subtree whose CPU time grew by at least this much since the last poll "moved".
+const CPU_MOVED_SECONDS: f64 = 0.5;
 
 /// A shell counts as "background" once it has run this long.
 pub const BACKGROUND_SHELL_MIN_SECONDS: i64 = 10;
-/// Subagent marker files older than this are leftovers (a crashed session never removed them).
+/// A subagent whose transcript (or, without one, marker file) is older than this is a leftover (a
+/// crashed session never removed its marker).
 pub const SUBAGENT_MAX_AGE_SECONDS: i64 = 3 * 3600;
 pub const LAST_PROMPT_CHARS: usize = 40;
 
@@ -92,14 +128,33 @@ pub struct ClaudeWindow {
     pub since: Option<i64>,
     /// Running subagents + long-running shells under this window.
     pub background: u32,
-    /// For "external": what it waits on (打包/建模/出图/Unity/Kimi/Codex).
+    /// For "external": what it waits on (打包/建模/出图/Unity/Kimi/Codex/子代理/命令).
     pub external: Option<&'static str>,
+    /// Background jobs (subagents + non-service long shells) under this window.
+    pub jobs: Vec<BgJob>,
+    /// While "external": "ok" | "quiet" (a job has gone silent) | "gone" (jobs vanished, window
+    /// never woken). `None` otherwise.
+    pub bg_health: Option<&'static str>,
     /// First 40 characters of the user's last instruction to this window, when known.
     pub last_prompt: Option<String>,
     /// Project id (线表.json) whose folder holds this window's cwd; `None` when it matches none.
     pub project: Option<String>,
     /// That project's position in 线表.json, so the front end can order groups the same way.
     pub project_rank: Option<u32>,
+}
+
+/// One background job: a subagent or a long-running shell command.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BgJob {
+    /// 子代理 | 命令 | the most specific tag in the shell's subtree.
+    pub kind: &'static str,
+    /// Unix seconds it started.
+    pub since: i64,
+    /// Unix seconds of the last sign of life, when known.
+    pub last_active: Option<i64>,
+    /// "ok" | "quiet"
+    pub health: &'static str,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -130,7 +185,10 @@ pub struct StateFile {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WindowFiles {
     pub state: Option<StateFile>,
+    /// Live subagents (marker files, minus leftovers).
     pub subagents: u32,
+    /// Those same subagents as jobs, with health already computed.
+    pub subagent_jobs: Vec<BgJob>,
     pub last_prompt: Option<String>,
 }
 
@@ -235,7 +293,7 @@ fn is_claude_program(row: &ProcRow) -> bool {
     basename(&row.comm) == "claude" || basename(args_first(&row.args)) == "claude"
 }
 
-/// Non-interactive Codex runs: `exec`/`e` (dispatched jobs, counted as 等外援 instead) and the
+/// Non-interactive Codex runs: `exec`/`e` (dispatched jobs, counted as 后台 instead) and the
 /// desktop app's `app-server`/`exec-server`/`mcp-server`.
 fn is_codex_background_mode(args: &str) -> bool {
     args.split_whitespace().skip(1).any(|token| {
@@ -396,6 +454,47 @@ pub struct TreeFacts {
     pub background_shells: u32,
     /// Most specific external job tag and the earliest start among processes with that tag.
     pub external: Option<(&'static str, i64)>,
+    /// The same top shells, one entry each, with their subtrees (for background-job health).
+    pub shells: Vec<ShellInfo>,
+}
+
+/// One background shell: its subtree is what gets watched for signs of life.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShellInfo {
+    pub pid: u32,
+    pub started: i64,
+    /// The shell and every descendant.
+    pub pids: Vec<u32>,
+    /// Most specific external tag in the subtree, if any.
+    pub tag: Option<&'static str>,
+}
+
+/// The shell at `index` plus all its descendants, and the most specific tag among them.
+fn shell_subtree(rows: &[ProcRow], children: &HashMap<u32, Vec<usize>>, index: usize) -> ShellInfo {
+    let mut pids = Vec::new();
+    let mut tag: Option<&'static str> = None;
+    let mut stack = vec![index];
+    while let Some(i) = stack.pop() {
+        if pids.len() >= 1024 {
+            break;
+        }
+        let row = &rows[i];
+        pids.push(row.pid);
+        if let Some(found) = classify_external(&row.args) {
+            if tag.is_none_or(|current| tag_rank(found) < tag_rank(current)) {
+                tag = Some(found);
+            }
+        }
+        if let Some(list) = children.get(&row.pid) {
+            stack.extend(list.iter().copied());
+        }
+    }
+    ShellInfo {
+        pid: rows[index].pid,
+        started: rows[index].started,
+        pids,
+        tag,
+    }
 }
 
 pub fn tree_facts(
@@ -424,14 +523,10 @@ pub fn tree_facts(
             && now - row.started > BACKGROUND_SHELL_MIN_SECONDS
         {
             facts.background_shells += 1;
+            facts.shells.push(shell_subtree(rows, children, index));
         }
         if let Some(tag) = classify_external(&row.args) {
-            let rank = |tag: &str| {
-                TAG_ORDER
-                    .iter()
-                    .position(|item| *item == tag)
-                    .unwrap_or(TAG_ORDER.len())
-            };
+            let rank = tag_rank;
             facts.external = match facts.external {
                 Some((current, since)) if rank(current) < rank(tag) => Some((current, since)),
                 Some((current, since)) if current == tag => Some((current, since.min(row.started))),
@@ -466,12 +561,216 @@ pub fn machine_jobs(rows: &[ProcRow]) -> MachineJobs {
     }
 }
 
-/// Subagent marker files count while they are younger than 3 h and not older than the session.
-pub fn count_subagents(modified: &[i64], started: i64, now: i64) -> u32 {
-    modified
+/// One subagent marker file: `since` = marker mtime, `last_active` = its transcript's mtime.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubMark {
+    pub since: i64,
+    pub last_active: Option<i64>,
+}
+
+/// Minutes of silence → "quiet" (出图/建模 get the longer threshold). Without any sign of life the
+/// job's start counts as its last activity.
+pub fn job_health(kind: &str, since: i64, last_active: Option<i64>, now: i64) -> &'static str {
+    let silent_minutes = (now - last_active.unwrap_or(since)).max(0) / 60;
+    let limit = if kind == TAG_IMAGE || kind == TAG_MODEL {
+        BG_QUIET_SLOW_MINUTES
+    } else {
+        BG_QUIET_MINUTES
+    };
+    if silent_minutes >= limit {
+        HEALTH_QUIET
+    } else {
+        HEALTH_OK
+    }
+}
+
+/// Subagents still alive: marker not older than the session, and the transcript (marker when no
+/// transcript was found) touched within 3 h.
+pub fn live_subagents(marks: &[SubMark], started: i64, now: i64) -> Vec<BgJob> {
+    marks
         .iter()
-        .filter(|&&time| time >= started && now - time < SUBAGENT_MAX_AGE_SECONDS)
-        .count() as u32
+        .filter(|mark| {
+            mark.since >= started
+                && now - mark.last_active.unwrap_or(mark.since) < SUBAGENT_MAX_AGE_SECONDS
+        })
+        .map(|mark| BgJob {
+            kind: TAG_SUBAGENT,
+            since: mark.since,
+            last_active: Some(mark.last_active.unwrap_or(mark.since)),
+            health: job_health(TAG_SUBAGENT, mark.since, mark.last_active, now),
+        })
+        .collect()
+}
+
+/// `lsof -iTCP -sTCP:LISTEN -Fp` → the pids listening on a TCP port.
+pub fn parse_listening_pids(output: &str) -> std::collections::HashSet<u32> {
+    output
+        .lines()
+        .filter_map(|line| line.strip_prefix('p')?.trim().parse().ok())
+        .collect()
+}
+
+/// A shell with a listening process in its subtree is a server (dev server, report page), not a
+/// job that is expected to finish.
+pub fn is_service(shell: &ShellInfo, listening: &std::collections::HashSet<u32>) -> bool {
+    shell.pids.iter().any(|pid| listening.contains(pid))
+}
+
+/// `ps` cputime `[D-][H:]MM:SS[.ss]` → seconds.
+pub fn parse_cpu_time(text: &str) -> Option<f64> {
+    let (days, rest) = match text.split_once('-') {
+        Some((d, rest)) => (d.parse::<f64>().ok()?, rest),
+        None => (0.0, text),
+    };
+    let mut total = 0.0;
+    for part in rest.split(':') {
+        total = total * 60.0 + part.parse::<f64>().ok()?;
+    }
+    Some(days * 86_400.0 + total)
+}
+
+/// `ps -axo pid=,time=` → pid → CPU seconds.
+pub fn parse_cpu_times(output: &str) -> HashMap<u32, f64> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let pid = parts.next()?.parse().ok()?;
+            let secs = parse_cpu_time(parts.next()?)?;
+            Some((pid, secs))
+        })
+        .collect()
+}
+
+/// Last CPU total seen for one shell subtree and when it last grew.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CpuState {
+    pub total: f64,
+    pub moved_at: i64,
+}
+
+/// Records this poll's subtree CPU total; returns the time the subtree last "moved" (grew by at
+/// least 0.5 s between polls). A shell seen for the first time counts as moving now.
+pub fn update_cpu<K: std::hash::Hash + Eq>(
+    states: &mut HashMap<K, CpuState>,
+    key: K,
+    total: f64,
+    now: i64,
+) -> i64 {
+    match states.get_mut(&key) {
+        Some(state) => {
+            if total - state.total >= CPU_MOVED_SECONDS {
+                state.moved_at = now;
+            }
+            state.total = total;
+            state.moved_at
+        }
+        None => {
+            states.insert(
+                key,
+                CpuState {
+                    total,
+                    moved_at: now,
+                },
+            );
+            now
+        }
+    }
+}
+
+/// A background shell as a job. `output_mtime` is its redirected stdout file's mtime, `cpu_moved`
+/// when its subtree last burned CPU.
+pub fn shell_job(
+    shell: &ShellInfo,
+    output_mtime: Option<i64>,
+    cpu_moved: Option<i64>,
+    now: i64,
+) -> BgJob {
+    let kind = shell.tag.unwrap_or(TAG_COMMAND);
+    let last_active = match (output_mtime, cpu_moved) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
+    BgJob {
+        kind,
+        since: shell.started,
+        last_active,
+        health: job_health(kind, shell.started, last_active, now),
+    }
+}
+
+/// Per-window memory of "was this window waiting on background work last poll".
+#[derive(Debug, Clone, PartialEq)]
+struct GoneRecord {
+    pid: u32,
+    started: i64,
+    /// Last poll that saw the window in the background state, and its tag.
+    last_external: Option<(i64, &'static str)>,
+    /// The moment the jobs were last seen and the tag, once they vanished unanswered.
+    gone: Option<(i64, &'static str)>,
+}
+
+/// Detects "后台断了": the window waited on background jobs, they vanished, and nothing woke the
+/// window (its hook state file is not newer than the last time the jobs were seen) for 180 s.
+#[derive(Debug, Default)]
+pub struct GoneTracker {
+    records: HashMap<String, GoneRecord>,
+}
+
+impl GoneTracker {
+    /// One poll of one window. `external` is its current background tag when it is in the
+    /// background state; `hook_idle`/`hook_time` describe its hook file. Returns the moment and tag
+    /// to show while the window counts as "gone".
+    #[allow(clippy::too_many_arguments)]
+    pub fn step(
+        &mut self,
+        tty: &str,
+        pid: u32,
+        started: i64,
+        external: Option<&'static str>,
+        hook_idle: bool,
+        hook_time: i64,
+        now: i64,
+    ) -> Option<(i64, &'static str)> {
+        let record = self
+            .records
+            .entry(tty.to_string())
+            .or_insert_with(|| GoneRecord {
+                pid,
+                started,
+                last_external: None,
+                gone: None,
+            });
+        if record.pid != pid || record.started != started {
+            *record = GoneRecord {
+                pid,
+                started,
+                last_external: None,
+                gone: None,
+            };
+        }
+        if let Some(tag) = external {
+            record.last_external = Some((now, tag));
+            record.gone = None;
+            return None;
+        }
+        if let Some((seen, tag)) = record.last_external.take() {
+            if hook_idle && hook_time <= seen {
+                record.gone = Some((seen, tag));
+            }
+        }
+        let (at, tag) = record.gone?;
+        if hook_time > at {
+            record.gone = None;
+            return None;
+        }
+        (now - at >= BG_GONE_AFTER_SECONDS).then_some((at, tag))
+    }
+
+    /// Forget windows that no longer exist.
+    pub fn retain_ttys(&mut self, live: &std::collections::HashSet<String>) {
+        self.records.retain(|tty, _| live.contains(tty));
+    }
 }
 
 /// Whitespace collapsed, first 40 characters.
@@ -576,8 +875,11 @@ fn project_dirs(now: i64) -> Vec<(String, String)> {
 }
 
 /// Joins the live processes with their files and process trees. Absent state file, unreadable
-/// file or a file older than the process all read as idle; an external job under a window that is
-/// not waiting on the user turns it into "external".
+/// file or a file older than the process all read as idle. A window that is not waiting on the user
+/// turns "external" (后台) when it is idle with background jobs, or has a tagged job (codex exec,
+/// Unity, …) even while it works. `shell_jobs` are the non-service background shells per window
+/// pid; `gone` remembers windows whose jobs vanished unanswered.
+#[allow(clippy::too_many_arguments)]
 pub fn merge_windows(
     processes: &[ClaudeProcess],
     names: &HashMap<u32, String>,
@@ -585,7 +887,12 @@ pub fn merge_windows(
     projects: &[(String, String)],
     files: &HashMap<String, WindowFiles>,
     trees: &HashMap<u32, TreeFacts>,
+    shell_jobs: &HashMap<u32, Vec<BgJob>>,
+    gone: &mut GoneTracker,
+    now: i64,
 ) -> Vec<ClaudeWindow> {
+    let live: std::collections::HashSet<String> = processes.iter().map(|p| p.tty.clone()).collect();
+    gone.retain_ttys(&live);
     processes
         .iter()
         .map(|process| {
@@ -598,11 +905,46 @@ pub fn merge_windows(
                 .unwrap_or(STATE_IDLE);
             let tree = trees.get(&process.pid).cloned().unwrap_or_default();
             let waiting_on_user = hook_state == STATE_NEEDS_YOU || hook_state == STATE_APPROVAL;
-            let (state, since, external) = match tree.external {
-                Some((tag, started)) if !waiting_on_user => {
-                    (STATE_EXTERNAL, Some(started), Some(tag))
-                }
-                _ => (hook_state, fresh.map(|file| file.time), None),
+            let mut jobs: Vec<BgJob> = own
+                .map(|file| file.subagent_jobs.clone())
+                .unwrap_or_default();
+            jobs.extend(shell_jobs.get(&process.pid).cloned().unwrap_or_default());
+            let labeled = jobs
+                .iter()
+                .any(|job| job.kind != TAG_SUBAGENT && job.kind != TAG_COMMAND);
+            let background =
+                !waiting_on_user && !jobs.is_empty() && (hook_state == STATE_IDLE || labeled);
+            let best_tag = jobs
+                .iter()
+                .map(|job| job.kind)
+                .min_by_key(|kind| tag_rank(kind));
+            let hook_time = fresh.map(|file| file.time);
+            let gone_at = gone.step(
+                &process.tty,
+                process.pid,
+                process.started,
+                background.then_some(best_tag).flatten(),
+                hook_state == STATE_IDLE,
+                hook_time.unwrap_or(0),
+                now,
+            );
+            let (state, since, external, bg_health) = if background {
+                let health = if jobs.iter().any(|job| job.health == HEALTH_QUIET) {
+                    HEALTH_QUIET
+                } else {
+                    HEALTH_OK
+                };
+                (
+                    STATE_EXTERNAL,
+                    jobs.iter().map(|job| job.since).min(),
+                    best_tag,
+                    Some(health),
+                )
+            } else if let (Some((at, tag)), false) = (gone_at, waiting_on_user) {
+                jobs.clear();
+                (STATE_EXTERNAL, Some(at), Some(tag), Some(HEALTH_GONE))
+            } else {
+                (hook_state, hook_time, None, None)
             };
             let (project, project_rank) = match cwds
                 .get(&process.pid)
@@ -623,6 +965,8 @@ pub fn merge_windows(
                 since,
                 background: own.map(|file| file.subagents).unwrap_or(0) + tree.background_shells,
                 external,
+                jobs,
+                bg_health,
                 last_prompt: own.and_then(|file| file.last_prompt.clone()),
                 project,
                 project_rank,
@@ -672,20 +1016,95 @@ fn modified_seconds(path: &Path) -> Option<i64> {
     Some(modified.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64)
 }
 
+/// `agent-<id>.jsonl` under `<projects>/<project>/<session>/subagents/`, searched two levels deep.
+pub fn find_transcript(projects: &Path, id: &str) -> Option<std::path::PathBuf> {
+    let file = format!("agent-{id}.jsonl");
+    for project in std::fs::read_dir(projects).ok()?.flatten().take(512) {
+        let Ok(sessions) = std::fs::read_dir(project.path()) else {
+            continue;
+        };
+        for session in sessions.flatten().take(2048) {
+            let candidate = session.path().join("subagents").join(&file);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Subagent id → transcript path (found) or the time of the last failed search (not found yet).
+enum TranscriptSlot {
+    Found(std::path::PathBuf),
+    Missing(i64),
+}
+static TRANSCRIPTS: Mutex<Option<HashMap<String, TranscriptSlot>>> = Mutex::new(None);
+
+/// Transcript mtime for a subagent id; the path is cached once found, and a miss is retried at
+/// most every 30 s rather than globbing on every poll.
+fn transcript_mtime(projects: &Path, id: &str, now: i64) -> Option<i64> {
+    let cached = TRANSCRIPTS.lock().ok().and_then(|cache| {
+        cache.as_ref().and_then(|map| match map.get(id) {
+            Some(TranscriptSlot::Found(path)) => Some(Some(path.clone())),
+            Some(TranscriptSlot::Missing(at)) if now - at < TRANSCRIPT_RETRY_SECONDS => Some(None),
+            _ => None,
+        })
+    });
+    let path = match cached {
+        Some(path) => path,
+        None => {
+            let found = find_transcript(projects, id);
+            if let Ok(mut cache) = TRANSCRIPTS.lock() {
+                let map = cache.get_or_insert_with(HashMap::new);
+                if map.len() > 1024 {
+                    map.clear();
+                }
+                map.insert(
+                    id.to_string(),
+                    match &found {
+                        Some(path) => TranscriptSlot::Found(path.clone()),
+                        None => TranscriptSlot::Missing(now),
+                    },
+                );
+            }
+            found
+        }
+    };
+    path.and_then(|path| modified_seconds(&path))
+}
+
+fn valid_agent_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 fn read_window_files(dir: &Path, process: &ClaudeProcess, now: i64) -> WindowFiles {
     let tty = &process.tty;
     let state = std::fs::read_to_string(dir.join(format!("{tty}.json")))
         .ok()
         .and_then(|text| serde_json::from_str::<StateFile>(&text).ok());
-    let subagent_times: Vec<i64> = std::fs::read_dir(dir.join(format!("{tty}.子代理")))
+    let projects = dir.parent().map(|claude| claude.join("projects"));
+    let marks: Vec<SubMark> = std::fs::read_dir(dir.join(format!("{tty}.子代理")))
         .map(|entries| {
             entries
                 .flatten()
                 .take(256)
-                .filter_map(|entry| modified_seconds(&entry.path()))
+                .filter_map(|entry| {
+                    let since = modified_seconds(&entry.path())?;
+                    let id = entry.file_name().to_string_lossy().into_owned();
+                    let last_active = projects
+                        .as_deref()
+                        .filter(|_| valid_agent_id(&id))
+                        .and_then(|projects| transcript_mtime(projects, &id, now));
+                    Some(SubMark { since, last_active })
+                })
                 .collect()
         })
         .unwrap_or_default();
+    let subagent_jobs = live_subagents(&marks, process.started, now);
     let prompt_path = dir.join(format!("{tty}.最后一句"));
     let last_prompt = modified_seconds(&prompt_path)
         .filter(|&time| time >= process.started)
@@ -693,7 +1112,8 @@ fn read_window_files(dir: &Path, process: &ClaudeProcess, now: i64) -> WindowFil
         .and_then(|bytes| trim_prompt(&String::from_utf8_lossy(&bytes[..bytes.len().min(4096)])));
     WindowFiles {
         state,
-        subagents: count_subagents(&subagent_times, process.started, now),
+        subagents: subagent_jobs.len() as u32,
+        subagent_jobs,
         last_prompt,
     }
 }
@@ -703,6 +1123,90 @@ fn now_seconds() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+type ShellKey = (u32, i64);
+static GONE: Mutex<Option<GoneTracker>> = Mutex::new(None);
+/// (shell pid, start) → subtree CPU state.
+static CPU_STATES: Mutex<Option<HashMap<ShellKey, CpuState>>> = Mutex::new(None);
+/// (shell pid, start) → the regular file its stdout goes to, once looked up.
+static STDOUT_FILES: Mutex<Option<HashMap<ShellKey, Option<String>>>> = Mutex::new(None);
+
+/// `lsof -a -p <pid> -d 1 -Fn` → the stdout path when it is a regular file.
+async fn stdout_file(shell: &ShellInfo) -> Option<String> {
+    let key = (shell.pid, shell.started);
+    if let Some(known) = STDOUT_FILES
+        .lock()
+        .ok()
+        .and_then(|cache| cache.as_ref().and_then(|map| map.get(&key).cloned()))
+    {
+        return known;
+    }
+    let pid = shell.pid.to_string();
+    let output = run_bounded("/usr/sbin/lsof", &["-a", "-p", &pid, "-d", "1", "-Fn"]).await;
+    let path = output
+        .as_deref()
+        .and_then(parse_lsof_cwd)
+        .filter(|path| path.starts_with('/') && Path::new(path).is_file());
+    if output.is_some() {
+        if let Ok(mut cache) = STDOUT_FILES.lock() {
+            let map = cache.get_or_insert_with(HashMap::new);
+            if map.len() > 512 {
+                map.clear();
+            }
+            map.insert(key, path.clone());
+        }
+    }
+    path
+}
+
+/// Background shell jobs per window pid (servers excluded), with their liveness evidence.
+async fn collect_shell_jobs(trees: &HashMap<u32, TreeFacts>, now: i64) -> HashMap<u32, Vec<BgJob>> {
+    if trees.values().all(|tree| tree.shells.is_empty()) {
+        if let Ok(mut cache) = CPU_STATES.lock() {
+            *cache = None;
+        }
+        return HashMap::new();
+    }
+    // No listener at all makes lsof exit 1, which reads as "nothing listening".
+    let listening = run_bounded("/usr/sbin/lsof", &["-nP", "-iTCP", "-sTCP:LISTEN", "-Fp"])
+        .await
+        .map(|text| parse_listening_pids(&text))
+        .unwrap_or_default();
+    let cpu = run_bounded("/bin/ps", &["-axo", "pid=,time="])
+        .await
+        .map(|text| parse_cpu_times(&text))
+        .unwrap_or_default();
+    let mut out: HashMap<u32, Vec<BgJob>> = HashMap::new();
+    let mut seen = std::collections::HashSet::new();
+    for (&window_pid, tree) in trees {
+        for shell in &tree.shells {
+            if is_service(shell, &listening) {
+                continue;
+            }
+            let key = (shell.pid, shell.started);
+            seen.insert(key);
+            let total: f64 = shell.pids.iter().filter_map(|pid| cpu.get(pid)).sum();
+            let cpu_moved = CPU_STATES.lock().ok().map(|mut cache| {
+                update_cpu(cache.get_or_insert_with(HashMap::new), key, total, now)
+            });
+            let output_mtime = stdout_file(shell)
+                .await
+                .and_then(|path| modified_seconds(Path::new(&path)));
+            out.entry(window_pid)
+                .or_default()
+                .push(shell_job(shell, output_mtime, cpu_moved, now));
+        }
+    }
+    if let Ok(mut cache) = CPU_STATES.lock() {
+        if let Some(map) = cache.as_mut() {
+            map.retain(|key, _| seen.contains(key));
+        }
+    }
+    for jobs in out.values_mut() {
+        jobs.sort_by_key(|job| job.since);
+    }
+    out
 }
 
 #[tauri::command]
@@ -732,8 +1236,26 @@ pub async fn get_claude_windows() -> Result<ClaudeWindowsReport, String> {
         files.insert(process.tty.clone(), read_window_files(&dir, process, now));
         trees.insert(process.pid, tree_facts(&rows, &children, process.pid, now));
     }
+    let shell_jobs = collect_shell_jobs(&trees, now).await;
+    let windows = {
+        let mut guard = GONE
+            .lock()
+            .map_err(|_| "gone tracker poisoned".to_string())?;
+        let tracker = guard.get_or_insert_with(GoneTracker::default);
+        merge_windows(
+            &processes,
+            &names,
+            &cwds,
+            &projects,
+            &files,
+            &trees,
+            &shell_jobs,
+            tracker,
+            now,
+        )
+    };
     Ok(ClaudeWindowsReport {
-        windows: merge_windows(&processes, &names, &cwds, &projects, &files, &trees),
+        windows,
         machine: machine_jobs(&rows),
     })
 }
@@ -1121,21 +1643,6 @@ mod tests {
     }
 
     #[test]
-    fn subagents_ignore_stale_and_pre_session_files() {
-        let now = 100_000;
-        let start = 90_000;
-        assert_eq!(
-            count_subagents(
-                &[now - 10, now - 100, start - 1, now - 3 * 3600 - 1, start],
-                start,
-                now
-            ),
-            3
-        );
-        assert_eq!(count_subagents(&[], start, now), 0);
-    }
-
-    #[test]
     fn prompt_is_collapsed_and_cut_to_forty_chars() {
         assert_eq!(
             trim_prompt("  1、要更像闭眼。\n2、要画面同步。  ").as_deref(),
@@ -1191,6 +1698,9 @@ mod tests {
             &[],
             &files,
             &HashMap::new(),
+            &HashMap::new(),
+            &mut GoneTracker::default(),
+            0,
         );
         assert_eq!(merged.len(), 5);
         assert_eq!(
@@ -1216,6 +1726,9 @@ mod tests {
             &[],
             &codex_files,
             &HashMap::new(),
+            &HashMap::new(),
+            &mut GoneTracker::default(),
+            0,
         );
         assert_eq!(
             (merged_codex[0].agent, merged_codex[0].state),
@@ -1277,6 +1790,9 @@ mod tests {
             &projects,
             &HashMap::new(),
             &HashMap::new(),
+            &HashMap::new(),
+            &mut GoneTracker::default(),
+            0,
         );
         assert_eq!(
             (merged[0].project.as_deref(), merged[0].project_rank),
@@ -1288,66 +1804,274 @@ mod tests {
         );
     }
 
+    fn hook(state: &str, time: i64) -> WindowFiles {
+        WindowFiles {
+            state: Some(StateFile {
+                state: state.into(),
+                time,
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn job(kind: &'static str, since: i64, health: &'static str) -> BgJob {
+        BgJob {
+            kind,
+            since,
+            last_active: Some(since),
+            health,
+        }
+    }
+
+    fn shell(pids: &[u32], tag: Option<&'static str>) -> ShellInfo {
+        ShellInfo {
+            pid: pids[0],
+            started: 100,
+            pids: pids.to_vec(),
+            tag,
+        }
+    }
+
     #[test]
-    fn external_jobs_override_work_and_idle_but_not_waiting_on_the_user() {
-        let processes = vec![
-            process(1, "ttys001", 0),
-            process(2, "ttys002", 0),
-            process(3, "ttys003", 0),
-        ];
-        let mut files = HashMap::new();
-        files.insert(
-            "ttys001".into(),
-            WindowFiles {
-                state: Some(StateFile {
-                    state: "干活".into(),
-                    time: 50,
-                }),
-                ..Default::default()
-            },
-        );
-        files.insert(
-            "ttys003".into(),
-            WindowFiles {
-                state: Some(StateFile {
-                    state: "等你".into(),
-                    time: 50,
-                }),
-                ..Default::default()
-            },
-        );
-        let job = TreeFacts {
-            background_shells: 1,
-            external: Some((TAG_IMAGE, 40)),
+    fn subagents_are_leftovers_when_their_transcript_is_old() {
+        let now = 100_000;
+        let start = 90_000;
+        let mark = |since: i64, last: Option<i64>| SubMark {
+            since,
+            last_active: last,
         };
-        let trees: HashMap<u32, TreeFacts> = [(1, job.clone()), (2, job.clone()), (3, job)]
-            .into_iter()
-            .collect();
-        let merged = merge_windows(
-            &processes,
+        let live = live_subagents(
+            &[
+                mark(now - 100, Some(now - 10)),                // active
+                mark(79_999, Some(now)),                        // from before this session
+                mark(now - 5 * 3600, Some(now - 60)), // old marker, transcript fresh: alive
+                mark(now - 4 * 3600, Some(now - 3 * 3600 - 1)), // transcript silent 3 h: leftover
+                mark(now - 3 * 3600 - 1, None),       // no transcript, marker 3 h old: leftover
+                mark(now - 60, None),                 // no transcript, fresh marker
+            ],
+            80_000,
+            now,
+        );
+        assert_eq!(live.len(), 3);
+        assert!(live.iter().all(|job| job.kind == TAG_SUBAGENT));
+        assert_eq!(live[2].last_active, Some(now - 60));
+        assert!(live_subagents(&[], start, now).is_empty());
+    }
+
+    #[test]
+    fn quiet_thresholds_are_15_minutes_and_30_for_generation() {
+        let now = 100_000;
+        assert_eq!(
+            job_health(TAG_COMMAND, 0, Some(now - 14 * 60), now),
+            HEALTH_OK
+        );
+        assert_eq!(
+            job_health(TAG_COMMAND, 0, Some(now - 15 * 60), now),
+            HEALTH_QUIET
+        );
+        assert_eq!(
+            job_health(TAG_SUBAGENT, 0, Some(now - 16 * 60), now),
+            HEALTH_QUIET
+        );
+        assert_eq!(
+            job_health(TAG_IMAGE, 0, Some(now - 29 * 60), now),
+            HEALTH_OK
+        );
+        assert_eq!(
+            job_health(TAG_IMAGE, 0, Some(now - 30 * 60), now),
+            HEALTH_QUIET
+        );
+        assert_eq!(
+            job_health(TAG_MODEL, 0, Some(now - 20 * 60), now),
+            HEALTH_OK
+        );
+        // No evidence at all: the start counts.
+        assert_eq!(
+            job_health(TAG_CODEX, now - 20 * 60, None, now),
+            HEALTH_QUIET
+        );
+    }
+
+    #[test]
+    fn servers_are_not_jobs_and_shell_jobs_use_the_newest_evidence() {
+        let listening = parse_listening_pids("p4242\np99\n");
+        assert_eq!(listening.len(), 2);
+        assert!(is_service(&shell(&[10, 11, 4242], None), &listening));
+        assert!(!is_service(&shell(&[10, 11], None), &listening));
+
+        let now = 10_000;
+        let plain = shell_job(
+            &shell(&[10], None),
+            Some(now - 20 * 60),
+            Some(now - 60),
+            now,
+        );
+        assert_eq!(
+            (plain.kind, plain.last_active, plain.health),
+            (TAG_COMMAND, Some(now - 60), HEALTH_OK)
+        );
+        let silent = shell_job(
+            &shell(&[10], Some(TAG_IMAGE)),
+            Some(now - 20 * 60),
+            None,
+            now,
+        );
+        assert_eq!(
+            (silent.kind, silent.health),
+            (TAG_IMAGE, HEALTH_OK),
+            "出图 may stay silent 20 minutes"
+        );
+        let stuck = shell_job(&shell(&[10], None), None, Some(now - 16 * 60), now);
+        assert_eq!(stuck.health, HEALTH_QUIET);
+    }
+
+    #[test]
+    fn cpu_growth_marks_a_shell_as_moving() {
+        assert_eq!(parse_cpu_time("0:00.05"), Some(0.05));
+        assert_eq!(parse_cpu_time("1:02:03"), Some(3723.0));
+        assert_eq!(parse_cpu_time("2-01:00:00"), Some(2.0 * 86_400.0 + 3600.0));
+        assert_eq!(parse_cpu_time("x"), None);
+        let times = parse_cpu_times(" 10   0:01.50\n 11 12:00.00\nbad\n");
+        assert_eq!(
+            (times.get(&10).copied(), times.get(&11).copied()),
+            (Some(1.5), Some(720.0))
+        );
+
+        let mut states = HashMap::new();
+        assert_eq!(update_cpu(&mut states, (1, 0), 5.0, 100), 100); // first sight
+        assert_eq!(update_cpu(&mut states, (1, 0), 5.3, 102), 100); // +0.3 s: not moving
+        assert_eq!(update_cpu(&mut states, (1, 0), 6.0, 104), 104); // +0.7 s: moving
+        assert_eq!(update_cpu(&mut states, (1, 0), 6.0, 500), 104);
+    }
+
+    fn merge_one(
+        files: WindowFiles,
+        jobs: Vec<BgJob>,
+        gone: &mut GoneTracker,
+        now: i64,
+    ) -> ClaudeWindow {
+        let files: HashMap<String, WindowFiles> = [("ttys001".to_string(), files)].into();
+        let shell_jobs: HashMap<u32, Vec<BgJob>> = [(1, jobs)].into();
+        merge_windows(
+            &[process(1, "ttys001", 0)],
             &HashMap::new(),
             &HashMap::new(),
             &[],
             &files,
-            &trees,
+            &HashMap::new(),
+            &shell_jobs,
+            gone,
+            now,
+        )
+        .remove(0)
+    }
+
+    #[test]
+    fn state_rules_for_background_jobs() {
+        let mut gone = GoneTracker::default();
+        let command = job(TAG_COMMAND, 40, HEALTH_OK);
+        let image = job(TAG_IMAGE, 30, HEALTH_OK);
+        let sub = job(TAG_SUBAGENT, 50, HEALTH_QUIET);
+
+        // idle + plain jobs → 后台, subagent beats command, earliest since
+        let w = merge_one(
+            hook("空闲", 20),
+            vec![command.clone(), sub.clone()],
+            &mut gone,
+            100,
         );
         assert_eq!(
+            (w.state, w.external, w.since, w.bg_health),
             (
-                merged[0].state,
-                merged[0].external,
-                merged[0].since,
-                merged[0].background
-            ),
-            (STATE_EXTERNAL, Some(TAG_IMAGE), Some(40), 1)
+                STATE_EXTERNAL,
+                Some(TAG_SUBAGENT),
+                Some(40),
+                Some(HEALTH_QUIET)
+            )
+        );
+        // working + plain jobs → still working
+        let w = merge_one(hook("干活", 20), vec![command.clone()], &mut gone, 100);
+        assert_eq!(
+            (w.state, w.external, w.bg_health),
+            (STATE_WORKING, None, None)
+        );
+        // working + tagged job → 后台·出图
+        let w = merge_one(
+            hook("干活", 20),
+            vec![command.clone(), image.clone()],
+            &mut gone,
+            100,
         );
         assert_eq!(
-            (merged[1].state, merged[1].external),
-            (STATE_EXTERNAL, Some(TAG_IMAGE))
+            (w.state, w.external, w.since, w.bg_health),
+            (STATE_EXTERNAL, Some(TAG_IMAGE), Some(30), Some(HEALTH_OK))
         );
+        // waiting on the user wins
+        for waiting in ["等你", "等批准"] {
+            let w = merge_one(hook(waiting, 20), vec![image.clone()], &mut gone, 100);
+            assert_ne!(w.state, STATE_EXTERNAL);
+            assert_eq!(w.bg_health, None);
+        }
+        // no jobs → hook state
+        let w = merge_one(hook("空闲", 20), vec![], &mut gone, 100);
+        assert_eq!((w.state, w.since), (STATE_IDLE, Some(20)));
+    }
+
+    #[test]
+    fn gone_appears_after_180s_and_clears_when_the_window_is_woken() {
+        let mut gone = GoneTracker::default();
+        let image = job(TAG_IMAGE, 900, HEALTH_OK);
+        // Poll at 1000 and 1002: the window waits on a 出图 job.
+        for now in [1000, 1002] {
+            let w = merge_one(hook("空闲", 800), vec![image.clone()], &mut gone, now);
+            assert_eq!(w.state, STATE_EXTERNAL);
+        }
+        // Job vanishes; hook untouched.
+        let w = merge_one(hook("空闲", 800), vec![], &mut gone, 1004);
+        assert_eq!((w.state, w.bg_health), (STATE_IDLE, None));
+        let w = merge_one(hook("空闲", 800), vec![], &mut gone, 1002 + 179);
+        assert_eq!(w.state, STATE_IDLE, "not yet 180 s");
+        let w = merge_one(hook("空闲", 800), vec![], &mut gone, 1002 + 180);
         assert_eq!(
-            (merged[2].state, merged[2].external),
-            (STATE_NEEDS_YOU, None)
+            (w.state, w.bg_health, w.since, w.external, w.jobs.len()),
+            (
+                STATE_EXTERNAL,
+                Some(HEALTH_GONE),
+                Some(1002),
+                Some(TAG_IMAGE),
+                0
+            )
         );
+        // Still gone later.
+        let w = merge_one(hook("空闲", 800), vec![], &mut gone, 5000);
+        assert_eq!(w.bg_health, Some(HEALTH_GONE));
+        // Window woken: hook time moves past T → cleared for good.
+        let w = merge_one(hook("干活", 5001), vec![], &mut gone, 5002);
+        assert_eq!((w.state, w.bg_health), (STATE_WORKING, None));
+        let w = merge_one(hook("空闲", 5001), vec![], &mut gone, 9000);
+        assert_eq!((w.state, w.bg_health), (STATE_IDLE, None));
+    }
+
+    #[test]
+    fn a_woken_window_never_turns_gone() {
+        let mut gone = GoneTracker::default();
+        let image = job(TAG_IMAGE, 900, HEALTH_OK);
+        merge_one(hook("空闲", 800), vec![image], &mut gone, 1000);
+        // The job finished and the hook woke the window right after.
+        let w = merge_one(hook("干活", 1001), vec![], &mut gone, 1002);
+        assert_eq!(w.state, STATE_WORKING);
+        let w = merge_one(hook("空闲", 1100), vec![], &mut gone, 1300);
+        assert_eq!((w.state, w.bg_health), (STATE_IDLE, None));
+        // A window that was merely working (tagged job) and finished is not gone either.
+        let mut gone = GoneTracker::default();
+        merge_one(
+            hook("干活", 800),
+            vec![job(TAG_CODEX, 900, HEALTH_OK)],
+            &mut gone,
+            1000,
+        );
+        let w = merge_one(hook("干活", 800), vec![], &mut gone, 1300);
+        assert_eq!(w.state, STATE_WORKING);
     }
 
     #[test]

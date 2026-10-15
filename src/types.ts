@@ -76,8 +76,21 @@ export interface MachineStatus {
 /** One live Claude Code terminal from `get_claude_windows` (see src-tauri/src/claude_windows.rs). */
 export type ClaudeWindowState = "needsYou" | "approval" | "external" | "working" | "idle";
 
-/** What an "external" window waits on. */
-export type ExternalTag = "打包" | "建模" | "出图" | "Unity" | "Kimi" | "Codex";
+/** What an "external" (后台) window waits on; 子代理/命令 = no more specific tag. */
+export type ExternalTag = "打包" | "建模" | "出图" | "Unity" | "Kimi" | "Codex" | "子代理" | "命令";
+
+/** One background job under a window (subagent or long-running shell command). */
+export interface BgJob {
+  kind: ExternalTag;
+  /** Unix seconds it started. */
+  since: number;
+  /** Unix seconds of the last sign of life; null when unknown. */
+  lastActive: number | null;
+  health: "ok" | "quiet";
+}
+
+/** While "external": ok, a job went silent (quiet), or the jobs vanished unanswered (gone). */
+export type BgHealth = "ok" | "quiet" | "gone";
 
 export interface ClaudeWindow {
   tty: string;
@@ -96,6 +109,10 @@ export interface ClaudeWindow {
   background: number;
   /** For "external": what it waits on. */
   external: ExternalTag | null;
+  /** Background jobs under this window (older builds omit it). */
+  jobs?: BgJob[];
+  /** Health of the background work while "external". */
+  bgHealth?: BgHealth | null;
   /** First 40 characters of the user's last instruction to this window. */
   lastPrompt: string | null;
 }
