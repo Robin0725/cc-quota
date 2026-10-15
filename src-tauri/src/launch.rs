@@ -101,30 +101,90 @@ pub fn launch_projects() -> Vec<LaunchProject> {
         .unwrap_or_default()
 }
 
+/// The launcher Terminal opens: it deletes itself (`$0`), runs the command, then stays an
+/// interactive shell like a `do script` tab did.
+pub fn command_file(command: &str) -> String {
+    format!("#!/bin/zsh -il\n/bin/rm -f -- \"$0\"\n{command}\nexec /bin/zsh -il\n")
+}
+
+/// A fresh 0700 launcher in `dir` (never reuses or follows an existing file); also sweeps
+/// launchers older than a day that Terminal never ran.
+fn write_launcher(dir: &std::path::Path, body: &str) -> Result<std::path::PathBuf, String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let stale = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|time| time.elapsed().ok())
+                .is_some_and(|age| age.as_secs() > 86_400);
+            if stale {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|time| time.as_millis())
+        .unwrap_or_default();
+    for attempt in 0..20 {
+        let file = dir.join(format!("w{stamp}-{attempt}.command"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o700)
+            .open(&file)
+        {
+            Ok(mut handle) => {
+                return match handle.write_all(body.as_bytes()) {
+                    Ok(()) => Ok(file),
+                    Err(error) => {
+                        let _ = std::fs::remove_file(&file);
+                        Err(error.to_string())
+                    }
+                };
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Err("临时启动文件建不出来".into())
+}
+
 /// Opens the window; the dock layout (dock.rs) then moves it beside the sidebar.
+///
+/// 10-16 (错题 TJ-009/TJ-010): a tab made with osascript `do script` counts as CC Quota's, so
+/// everything run in it asked macOS for Documents access in CC Quota's name, and every reinstall
+/// re-prompted. Writing a `.command` and letting Terminal open it should make the tab Terminal's
+/// own — the same fix the phone inbox's 开窗口 has used since 10-01 (CT-050).
 #[tauri::command]
 pub async fn launch_window(project: String, line: String, codex: bool) -> Result<(), String> {
     let text = list_path()
         .and_then(|path| std::fs::read_to_string(path).ok())
         .ok_or("还没有线名单（开一次任意 Claude 窗口就会生成）")?;
     let command = command(&parse(&text), &project, &line, codex)?;
-    let script = "on run argv\n  tell application \"Terminal\"\n    do script (item 1 of argv)\n    activate\n  end tell\nend run";
-    let output = tokio::process::Command::new("/usr/bin/osascript")
-        .args(["-e", script, &command])
+    let file = write_launcher(
+        &std::env::temp_dir().join("cc-quota-launch"),
+        &command_file(&command),
+    )?;
+    let output = tokio::process::Command::new("/usr/bin/open")
+        .args(["-a", "Terminal"])
+        .arg(&file)
         .output()
-        .await
-        .map_err(|error| error.to_string())?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(
-            match crate::claude_windows::classify_osascript_error(&String::from_utf8_lossy(
-                &output.stderr,
-            )) {
-                "denied" => "没授权控制「终端」：系统设置 → 隐私与安全性 → 自动化里打开".into(),
-                _ => "终端没打开新窗口".into(),
-            },
-        )
+        .await;
+    match output {
+        Ok(output) if output.status.success() => Ok(()),
+        other => {
+            let _ = std::fs::remove_file(&file);
+            let detail = match other {
+                Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_string(),
+                Err(error) => error.to_string(),
+            };
+            Err(format!("终端没打开新窗口：{}", detail.chars().take(80).collect::<String>()))
+        }
     }
 }
 
@@ -176,5 +236,25 @@ mod tests {
             "only listed lines"
         );
         assert!(command(&projects, "别的", "", false).is_err());
+    }
+
+    #[test]
+    fn launcher_removes_itself_and_keeps_a_shell() {
+        assert_eq!(
+            command_file("cd '/a' && claude"),
+            "#!/bin/zsh -il\n/bin/rm -f -- \"$0\"\ncd '/a' && claude\nexec /bin/zsh -il\n"
+        );
+    }
+
+    #[test]
+    fn launcher_files_are_fresh_and_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("cc-quota-launch-test-{}", std::process::id()));
+        let first = write_launcher(&dir, "echo 1").unwrap();
+        let second = write_launcher(&dir, "echo 2").unwrap();
+        assert_ne!(first, second, "same millisecond still gets its own file");
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "echo 1");
+        assert_eq!(std::fs::metadata(&second).unwrap().permissions().mode() & 0o777, 0o700);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
