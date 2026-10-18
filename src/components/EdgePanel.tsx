@@ -2,18 +2,22 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import { AppWindow, Minus, Plus, FolderSimple, PushPin, TerminalWindow, TextAa } from "@phosphor-icons/react";
 import { LaunchMenu } from "./LaunchMenu";
-import { EDGE_MAX_FONT, EDGE_MIN_FONT, clampEdgeWidth, edgeBringFront, edgePanelClose, fetchCachedSnapshots, fetchClaudeWindows, fetchProviderDescriptors, fetchQuotaExtras, focusTerminalTab, getAwayMode, getEdgeSettings, getPreferences, listenEdgePanel, listenEdgePin, listenEdgeSide, listenQuotaExtras, listenSnapshots, setAwayMode, setEdgeFont, setEdgeMode, setEdgeWidth, setSubscriptionExpiry } from "../lib/bridge";
+import { EdgeMachine } from "./EdgeMachine";
+import { mergeMachineStatus } from "../lib/machine";
+import { EDGE_MAX_FONT, EDGE_MIN_FONT, clampEdgeWidth, edgeBringFront, edgePanelClose, fetchCachedSnapshots, fetchClaudeWindows, fetchMachineStatus, fetchProviderDescriptors, fetchQuotaExtras, focusTerminalTab, getAwayMode, getEdgeSettings, getPreferences, listenEdgePanel, listenEdgePin, listenEdgeSide, listenQuotaExtras, listenSnapshots, setAwayMode, setEdgeFont, setEdgeMode, setEdgeWidth, setSubscriptionExpiry } from "../lib/bridge";
 import { clampPercent, isSnapshotDisplayable, quotaTier } from "../lib/format";
 import { dailyQuota, formatBalance, shownRelays, useMinuteNow, windowCountdown } from "../lib/countdown";
 import { ExpiryPicker, SubscriptionChip } from "./Subscription";
 import { copy, normalizeLanguage } from "../lib/i18n";
 import { bgGroups, bgRecentText, bgSilentSince, DURATION_TIERS, durationTier, edgeModeOf, focusMessage, formatRunTime, groupByProject, isLongRunning, nextEdgeMode, showsDuration, isCodexWindow, machineJobsText, readWindowsSort, sortWindows, stateText, summaryState, windowKind, WINDOWS_POLL_MS, writeWindowsSort, type WindowsSort } from "../lib/windows";
-import type { ClaudeWindow, ClaudeWindowState, ClaudeWindowsReport, Language, ProviderDescriptorDto, ProviderSnapshot, QuotaExtras, UsageWindow } from "../types";
+import type { MachineStatus, ClaudeWindow, ClaudeWindowState, ClaudeWindowsReport, Language, ProviderDescriptorDto, ProviderSnapshot, QuotaExtras, UsageWindow } from "../types";
 
 /** Matches `edge::SHORTCUT_LABEL` in Rust. */
 export const EDGE_SHORTCUT = "⌃⌥⌘T";
 /** The away marker can also change from the terminal (`外出.sh`); re-read this often while open. */
 export const AWAY_POLL_MS = 3_000;
+/** Same pace as the orb card while expanded. */
+const MACHINE_POLL_MS = 3_000;
 
 /** How the quota block draws: plain text lines, or a bar per window (user 10-14 picked bars). */
 export type QuotaLook = "text" | "bars";
@@ -24,7 +28,7 @@ export const EDGE_LOOK: { quota: QuotaLook; working: WorkingLook; external: Work
 
 interface Props {
   /** Playground: fixed data, always open, no bridge calls. */
-  preview?: { left?: boolean; report: ClaudeWindowsReport; language?: Language; nowSeconds: number; message?: string; dark?: boolean; pinned?: boolean; away?: boolean; quota?: EdgeQuota; quotaLook?: QuotaLook; workingLook?: WorkingLook; externalLook?: WorkingLook };
+  preview?: { left?: boolean; report: ClaudeWindowsReport; language?: Language; nowSeconds: number; message?: string; dark?: boolean; pinned?: boolean; away?: boolean; quota?: EdgeQuota; quotaLook?: QuotaLook; workingLook?: WorkingLook; externalLook?: WorkingLook; machine?: MachineStatus; machineOpen?: boolean };
 }
 
 /** Quota block data; the playground and tests pass it in, the desktop build reads it from Rust. */
@@ -276,6 +280,7 @@ export function EdgePanel({ preview }: Props) {
   const [awayBusy, setAwayBusy] = useState(false);
   const [resizing, setResizing] = useState(false);
   const drag = useRef<{ startX: number; startWidth: number; width: number; frame: number | null } | null>(null);
+  const [machine, setMachine] = useState<MachineStatus | null>(preview?.machine ?? null);
   const [quota, setQuota] = useState<EdgeQuota>(preview?.quota ?? { snapshots: [], extras: null, descriptors: [] });
   const t = copy[language];
 
@@ -340,6 +345,25 @@ export function EdgePanel({ preview }: Props) {
           setNowSeconds(Math.floor(Date.now() / 1000));
           timer = window.setTimeout(() => void poll(), WINDOWS_POLL_MS);
         }
+      }
+    };
+    void poll();
+    return () => { cancelled = true; if (timer !== undefined) window.clearTimeout(timer); };
+  }, [open, preview]);
+
+  // This Mac: same probe as the orb card, polled only while the panel is open.
+  useEffect(() => {
+    if (preview || !open) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const poll = async () => {
+      try {
+        const value = await fetchMachineStatus();
+        if (!cancelled) setMachine((previous) => mergeMachineStatus(previous, value));
+      } catch {
+        // Keep the last reading.
+      } finally {
+        if (!cancelled) timer = window.setTimeout(() => void poll(), MACHINE_POLL_MS);
       }
     };
     void poll();
@@ -528,6 +552,7 @@ export function EdgePanel({ preview }: Props) {
           </section>
         )) : sorted.map(renderRow)}
       </div>
+      {preview && !preview.machine ? null : <EdgeMachine status={machine} language={language} initialOpen={preview?.machineOpen} />}
       {machineLine ? <footer className="ep-footer">{machineLine}</footer> : null}
     </main>
   );

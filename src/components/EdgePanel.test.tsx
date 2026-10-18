@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { EdgePanel } from "./EdgePanel";
-import { mockBackgroundWindows, mockClaudeWindows, mockClaudeWindowsReport, mockProviderDescriptors, mockProviderSnapshots, mockQuotaExtras } from "../lib/bridge";
+import { mockMachineStatus, mockMachineStatusAlert, mockBackgroundWindows, mockClaudeWindows, mockClaudeWindowsReport, mockProviderDescriptors, mockProviderSnapshots, mockQuotaExtras } from "../lib/bridge";
 
 const now = 1_790_000_000;
 
@@ -228,5 +228,22 @@ describe("EdgePanel sidebar controls", () => {
     expect(row.querySelector(".eq-line")?.textContent).toBe("暂时读不到额度");
     expect(row.querySelector(".sub-chip")?.textContent).toBe("23天");
     expect(row.querySelector(".eq-age")?.textContent).toMatch(/前$/);
+  });
+
+  it("shows the 本机 row, expands Unity detail on click and flags tight memory", () => {
+    const report = { windows: mockClaudeWindows(now), machine: { unity: 0, codex: 0 } };
+    const { container } = render(<EdgePanel preview={{ report, nowSeconds: now, machine: mockMachineStatus(), machineOpen: false }} />);
+    const head = container.querySelector(".ep-machine-head")!;
+    expect(head.textContent).toContain("内存 62%");
+    expect(head.textContent).toContain("剩 68 GB");
+    expect(head.textContent).toContain("Unity 2");
+    expect(container.querySelectorAll(".ep-machine-rows li")).toHaveLength(0);
+    fireEvent.click(head);
+    expect(container.querySelectorAll(".ep-machine-rows li")).toHaveLength(2);
+    fireEvent.click(head);
+    expect(container.querySelectorAll(".ep-machine-rows li")).toHaveLength(0);
+    cleanup();
+    const alert = render(<EdgePanel preview={{ report, nowSeconds: now, machine: mockMachineStatusAlert() }} />);
+    expect(alert.container.querySelectorAll(".ep-machine-head .is-alert")).toHaveLength(2);
   });
 });

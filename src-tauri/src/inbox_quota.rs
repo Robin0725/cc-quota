@@ -16,6 +16,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
+use crate::claude_windows::ClaudeWindowsReport;
 use crate::expiry;
 use crate::models::{ProviderSnapshot, ScopedWindow, UsageWindow};
 use crate::relay::{Balance, DailyQuota, RelaySnapshot};
@@ -283,6 +284,110 @@ fn exported_relay_alive(item: &ExportProvider, now: chrono::DateTime<chrono::Utc
     !expired && !broke
 }
 
+const WINDOWS_FILE: &str = "窗口.json";
+/// Rewrite at least this often even when nothing changed, so the phone can tell CC is alive.
+const WINDOWS_REWRITE_SECONDS: i64 = 30;
+const MAX_EXPORT_JOBS: usize = 8;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportJob {
+    pub kind: String,
+    pub since: i64,
+    pub last_active: Option<i64>,
+    pub health: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportWindowState {
+    pub tty: String,
+    pub state: String,
+    pub bg_health: Option<String>,
+    pub external: Option<String>,
+    pub jobs: Vec<ExportJob>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowsDoc {
+    pub updated_at: i64,
+    pub windows: Vec<ExportWindowState>,
+}
+
+/// Only tty, state and job timing leave CC: no names, prompts or paths.
+pub fn build_windows_doc(report: &ClaudeWindowsReport, now: i64) -> WindowsDoc {
+    WindowsDoc {
+        updated_at: now,
+        windows: report
+            .windows
+            .iter()
+            .map(|window| ExportWindowState {
+                tty: window.tty.clone(),
+                state: window.state.into(),
+                bg_health: window.bg_health.map(Into::into),
+                external: window.external.map(Into::into),
+                jobs: window
+                    .jobs
+                    .iter()
+                    .take(MAX_EXPORT_JOBS)
+                    .map(|job| ExportJob {
+                        kind: job.kind.into(),
+                        since: job.since,
+                        last_active: job.last_active,
+                        health: job.health.into(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+/// Write when the content changed or the last write is 30 s old.
+pub fn windows_write_due(
+    last: Option<&(i64, Vec<ExportWindowState>)>,
+    doc: &WindowsDoc,
+) -> bool {
+    match last {
+        Some((at, windows)) => {
+            *windows != doc.windows || doc.updated_at - at >= WINDOWS_REWRITE_SECONDS
+        }
+        None => true,
+    }
+}
+
+/// Atomic like `write_export_in`. `Ok(false)` = inbox not installed.
+pub fn write_windows_in(dir: &Path, doc: &WindowsDoc) -> Result<bool, String> {
+    if !dir.is_dir() {
+        return Ok(false);
+    }
+    let body = serde_json::to_vec_pretty(doc).map_err(|error| error.to_string())?;
+    let tmp = dir.join(format!("{WINDOWS_FILE}.tmp"));
+    fs::write(&tmp, body).map_err(|error| format!("写窗口临时文件失败：{error}"))?;
+    fs::rename(&tmp, dir.join(WINDOWS_FILE)).map_err(|error| {
+        let _ = fs::remove_file(&tmp);
+        format!("替换窗口文件失败：{error}")
+    })?;
+    Ok(true)
+}
+
+static LAST_WINDOWS: Mutex<Option<(i64, Vec<ExportWindowState>)>> = Mutex::new(None);
+
+/// Called after every window scan; failures are swallowed.
+pub fn publish_windows(report: &ClaudeWindowsReport, now: i64) {
+    let Some(dir) = inbox_dir() else { return };
+    let doc = build_windows_doc(report, now);
+    let Ok(mut last) = LAST_WINDOWS.lock() else {
+        return;
+    };
+    if !windows_write_due(last.as_ref(), &doc) {
+        return;
+    }
+    if write_windows_in(&dir, &doc).unwrap_or(false) {
+        *last = Some((now, doc.windows));
+    }
+}
+
 static LAST_OFFICIAL: Mutex<Vec<ProviderSnapshot>> = Mutex::new(Vec::new());
 
 /// Called after every refresh round. Failures are swallowed: the menu bar must never care
@@ -336,6 +441,54 @@ pub fn remirror() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_doc_throttles_and_writes_atomically() {
+        use crate::claude_windows::{BgJob, ClaudeWindow};
+        let window = ClaudeWindow {
+            tty: "ttys001".into(),
+            pid: 1,
+            agent: "claude",
+            name: "n".into(),
+            state: "external",
+            since: Some(1),
+            background: 1,
+            external: Some("打包"),
+            jobs: vec![BgJob {
+                kind: "命令",
+                since: 5,
+                last_active: Some(6),
+                health: "quiet",
+            }],
+            bg_health: Some("quiet"),
+            last_prompt: Some("secret".into()),
+            project: None,
+            project_rank: None,
+        };
+        let report = ClaudeWindowsReport {
+            windows: vec![window],
+            machine: Default::default(),
+        };
+        let doc = build_windows_doc(&report, 100);
+        let text = serde_json::to_string(&doc).unwrap();
+        assert!(text.contains("\"bgHealth\":\"quiet\"") && !text.contains("secret"));
+        assert!(windows_write_due(None, &doc));
+        let last = (100, doc.windows.clone());
+        let mut later = doc.clone();
+        later.updated_at = 110;
+        assert!(!windows_write_due(Some(&last), &later));
+        later.updated_at = 130;
+        assert!(windows_write_due(Some(&last), &later));
+        later.updated_at = 110;
+        later.windows[0].state = "idle".into();
+        assert!(windows_write_due(Some(&last), &later));
+        let dir = std::env::temp_dir().join(format!("ccq-win-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert!(write_windows_in(&dir, &doc).unwrap());
+        assert!(dir.join(WINDOWS_FILE).is_file() && !dir.join("窗口.json.tmp").exists());
+        let _ = fs::remove_dir_all(&dir);
+        assert!(!write_windows_in(&dir, &doc).unwrap());
+    }
 
     fn window(remaining: f64, reset: &str) -> UsageWindow {
         UsageWindow {

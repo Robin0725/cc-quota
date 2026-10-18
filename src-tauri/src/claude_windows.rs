@@ -1277,8 +1277,38 @@ async fn collect_shell_jobs(trees: &HashMap<u32, TreeFacts>, now: i64) -> HashMa
     out
 }
 
+/// Unix seconds of the last finished scan, by whoever asked (front end or the publisher below).
+static LAST_SCAN: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
 #[tauri::command]
 pub async fn get_claude_windows() -> Result<ClaudeWindowsReport, String> {
+    let report = scan_windows().await?;
+    crate::inbox_quota::publish_windows(&report, now_seconds());
+    Ok(report)
+}
+
+/// Keeps the phone's `窗口.json` fresh when the front end is not polling (while away the side bar
+/// is often hidden). Scans every 10 s while the away marker exists, otherwise only when nobody has
+/// scanned for 30 s. A scan by the front end counts, so the two never double up; all cross-call
+/// state (GONE, CPU_STATES, WRITTEN_FILES) is keyed by wall-clock times, so an extra scan only
+/// makes the evidence fresher.
+pub async fn run_windows_publisher() {
+    use std::sync::atomic::Ordering;
+    loop {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let idle = now_seconds() - LAST_SCAN.load(Ordering::Relaxed);
+        let due = if crate::away::get_away_mode() {
+            idle >= 9
+        } else {
+            idle >= 30
+        };
+        if due {
+            let _ = get_claude_windows().await;
+        }
+    }
+}
+
+async fn scan_windows() -> Result<ClaudeWindowsReport, String> {
     let output = run_bounded("/bin/ps", &["-axo", "pid=,ppid=,tty=,lstart=,comm=,args="])
         .await
         .ok_or_else(|| "ps failed".to_string())?;
@@ -1322,6 +1352,7 @@ pub async fn get_claude_windows() -> Result<ClaudeWindowsReport, String> {
             now,
         )
     };
+    LAST_SCAN.store(now, std::sync::atomic::Ordering::Relaxed);
     Ok(ClaudeWindowsReport {
         windows,
         machine: machine_jobs(&rows),

@@ -642,6 +642,19 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; back
 .ep-group-head small { font-size: 9px; font-weight: 620; opacity: 0.8; }
 .ep-empty { margin: 18px 0; color: var(--ep-muted); font-size: 11px; text-align: center; }
 .ep-footer { flex: 0 0 auto; margin-top: 8px; padding: 7px 4px 0; border-top: 1px solid var(--ep-faint); color: var(--ep-muted); font-size: 10px; font-weight: 640; }
+.ep-machine { flex: 0 0 auto; margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--ep-faint); min-width: 0; }
+.ep-machine-head { width: 100%; margin: 0; padding: 2px 4px; display: flex; align-items: baseline; gap: 8px; border: 0; border-radius: 7px; color: var(--ep-muted); background: transparent; font: inherit; font-size: 10px; font-weight: 640; text-align: left; white-space: nowrap; cursor: pointer; }
+.ep-machine-head:hover { background: var(--ep-row-hover); }
+.ep-machine-head strong { color: var(--ep-text); font-weight: 720; }
+.ep-machine-head span { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.ep-machine-head span.is-alert { color: #b83725; font-weight: 720; }
+.ep-machine-caret { margin-left: auto; flex: 0 0 auto; align-self: center; transition: transform 120ms ease; }
+.ep-machine.is-open .ep-machine-caret { transform: rotate(180deg); }
+.ep-machine-rows { margin: 4px 0 0; padding: 0 4px; list-style: none; }
+.ep-machine-rows li { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-height: 16px; line-height: 16px; font-size: 10px; }
+.ep-machine-rows li span { min-width: 0; overflow: hidden; color: var(--ep-text); font-weight: 620; text-overflow: ellipsis; white-space: nowrap; }
+.ep-machine-rows li b { flex: 0 0 auto; color: var(--ep-muted); font-weight: 620; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ep-machine-none { margin: 4px 4px 0; color: var(--ep-muted); font-size: 10px; font-weight: 640; }
 .design-edge-frame { position: relative; width: 320px; height: 860px; }
 .design-edge-frame .edge-panel { width: 100%; height: 100%; }
 

@@ -2335,6 +2335,7 @@ pub fn run() {
                     let _ = fetch_snapshots_for_app(&handle, true).await;
                 }
             });
+            tauri::async_runtime::spawn(claude_windows::run_windows_publisher());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

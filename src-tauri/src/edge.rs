@@ -16,6 +16,9 @@
 //! - **Window** (user 10-14, persisted): shown all the time like Pinned, but on the normal window
 //!   level, so a report page or any other window can cover it; clicking it brings it back to the
 //!   front (it never becomes key, so the page reports the press through `edge_bring_front`).
+//!   In this mode, when a window (any app but Terminal, which dock.rs moves aside) starts covering
+//!   the panel without a click in the last 1.5 s (a new window, or Chrome raised by `open`), the
+//!   panel jumps back to the front once; windows the user raised themselves are left alone.
 //!
 //! The width (220–520 pt) is dragged from the panel's left edge and persisted by the caller.
 //! The window cannot become key, so appearing never steals focus from the app being typed in.
@@ -305,6 +308,9 @@ fn begin_hide(app: &AppHandle, state: &mut EdgeState) {
 
 /// One pass of the cursor loop. `cursor` is in global points (top-left of the main display).
 pub fn tick(app: &AppHandle, state: &mut EdgeState, cursor: Option<(f64, f64)>, button_down: bool) {
+    if button_down {
+        state.dock.note_press();
+    }
     if let Some(at) = state.hide_at {
         if Instant::now() >= at {
             state.hide_at = None;
@@ -377,11 +383,16 @@ pub fn tick(app: &AppHandle, state: &mut EdgeState, cursor: Option<(f64, f64)>, 
                 state.rect,
                 display_at(&state.displays, state.anchor.0, state.anchor.1),
             ) {
-                crate::dock::tick(
+                if crate::dock::tick(
                     &mut state.dock,
                     crate::dock::rest_area(display.work, rect, is_left()),
                     display.bounds,
-                );
+                    rect,
+                    WINDOWED.load(Ordering::SeqCst),
+                ) {
+                    // A new window landed on the panel (e.g. a report page opened full width).
+                    raise_panel(app);
+                }
             }
             return;
         }
@@ -501,6 +512,11 @@ pub fn edge_bring_front(app: AppHandle) {
     if !(PINNED.load(Ordering::SeqCst) && WINDOWED.load(Ordering::SeqCst)) {
         return;
     }
+    raise_panel(&app);
+}
+
+/// `orderFrontRegardless` on the panel (no key focus). Callers check the mode.
+pub(crate) fn raise_panel(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     {
         let Some(window) = app.get_webview_window(EDGE_LABEL) else {
