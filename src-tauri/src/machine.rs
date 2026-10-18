@@ -64,6 +64,16 @@ pub async fn get_machine_status() -> MachineStatus {
 /// Runs a system tool with no stdin and a hard deadline. The child is killed when the deadline
 /// passes (`kill_on_drop`), so a wedged tool can never pile up across polls.
 pub(crate) async fn run_bounded(program: &str, args: &[&str]) -> Option<String> {
+    run_probe(program, args, false).await
+}
+
+/// `run_bounded` that keeps the output of a failed exit too: `lsof -p a,b` exits 1 as soon as one
+/// of the pids is gone, yet still lists the others.
+pub(crate) async fn run_bounded_partial(program: &str, args: &[&str]) -> Option<String> {
+    run_probe(program, args, true).await
+}
+
+async fn run_probe(program: &str, args: &[&str], keep_failed: bool) -> Option<String> {
     let child = Command::new(program)
         .args(args)
         // A UTF-8 locale matters for ps: under "C" it escapes non-ASCII (a 不渡 project path comes
@@ -79,7 +89,7 @@ pub(crate) async fn run_bounded(program: &str, args: &[&str]) -> Option<String> 
         .await
         .ok()?
         .ok()?;
-    if !output.status.success() || output.stdout.len() > MAX_PROBE_OUTPUT {
+    if !(output.status.success() || keep_failed) || output.stdout.len() > MAX_PROBE_OUTPUT {
         return None;
     }
     Some(String::from_utf8_lossy(&output.stdout).into_owned())

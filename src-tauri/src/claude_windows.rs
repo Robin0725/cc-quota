@@ -18,7 +18,7 @@
 //!
 //! Clicking a window brings its Terminal.app tab to the front through AppleScript.
 
-use crate::machine::run_bounded;
+use crate::machine::{run_bounded, run_bounded_partial};
 use chrono::{Local, NaiveDateTime, TimeZone};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -104,8 +104,12 @@ pub const BG_QUIET_SLOW_MINUTES: i64 = 30;
 pub const BG_GONE_AFTER_SECONDS: i64 = 180;
 /// How often a subagent whose transcript was not found is searched for again.
 const TRANSCRIPT_RETRY_SECONDS: i64 = 30;
-/// A shell subtree whose CPU time grew by at least this much since the last poll "moved".
+/// A shell subtree whose CPU time grew by at least this much since it last "moved" moves again
+/// (counted cumulatively, so a slow trickle like a Codex waiting on remote generation adds up).
 const CPU_MOVED_SECONDS: f64 = 0.5;
+/// How often each background shell's open-for-writing files are listed again (one `lsof` each).
+const WRITTEN_FILES_REFRESH_SECONDS: i64 = 30;
+const WRITTEN_FILES_MAX: usize = 64;
 
 /// A shell counts as "background" once it has run this long.
 pub const BACKGROUND_SHELL_MIN_SECONDS: i64 = 10;
@@ -467,6 +471,17 @@ pub struct ShellInfo {
     pub pids: Vec<u32>,
     /// Most specific external tag in the subtree, if any.
     pub tag: Option<&'static str>,
+    /// An `until/while … sleep` loop waiting for something else; silent by design.
+    pub waits: bool,
+}
+
+/// `until …; do sleep 30; done` style loops: they only poll for another job to finish, so their
+/// silence says nothing (the job they wait on is watched on its own).
+pub fn is_wait_loop(args: &str) -> bool {
+    let words: Vec<&str> = args
+        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '\'' | '"' | '(' | ')' | '{' | '}'))
+        .collect();
+    words.contains(&"sleep") && (words.contains(&"until") || words.contains(&"while"))
 }
 
 /// The shell at `index` plus all its descendants, and the most specific tag among them.
@@ -494,6 +509,7 @@ fn shell_subtree(rows: &[ProcRow], children: &HashMap<u32, Vec<usize>>, index: u
         started: rows[index].started,
         pids,
         tag,
+        waits: is_wait_loop(&rows[index].args),
     }
 }
 
@@ -642,7 +658,7 @@ pub fn parse_cpu_times(output: &str) -> HashMap<u32, f64> {
         .collect()
 }
 
-/// Last CPU total seen for one shell subtree and when it last grew.
+/// One shell subtree's CPU total when it last moved, and when that was.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CpuState {
     pub total: f64,
@@ -650,7 +666,8 @@ pub struct CpuState {
 }
 
 /// Records this poll's subtree CPU total; returns the time the subtree last "moved" (grew by at
-/// least 0.5 s between polls). A shell seen for the first time counts as moving now.
+/// least 0.5 s since the previous move, however many polls that took). A shell seen for the first
+/// time counts as moving now.
 pub fn update_cpu<K: std::hash::Hash + Eq>(
     states: &mut HashMap<K, CpuState>,
     key: K,
@@ -661,8 +678,11 @@ pub fn update_cpu<K: std::hash::Hash + Eq>(
         Some(state) => {
             if total - state.total >= CPU_MOVED_SECONDS {
                 state.moved_at = now;
+                state.total = total;
+            } else if total < state.total {
+                // A child exited and took its CPU time out of the sum: count from here.
+                state.total = total;
             }
-            state.total = total;
             state.moved_at
         }
         None => {
@@ -678,8 +698,9 @@ pub fn update_cpu<K: std::hash::Hash + Eq>(
     }
 }
 
-/// A background shell as a job. `output_mtime` is its redirected stdout file's mtime, `cpu_moved`
-/// when its subtree last burned CPU.
+/// A background shell as a job. `output_mtime` is the newest mtime among the files its subtree has
+/// open for writing, `cpu_moved` when its subtree last burned CPU. A plain wait loop never turns
+/// quiet.
 pub fn shell_job(
     shell: &ShellInfo,
     output_mtime: Option<i64>,
@@ -691,12 +712,44 @@ pub fn shell_job(
         (Some(a), Some(b)) => Some(a.max(b)),
         (a, b) => a.or(b),
     };
+    let health = if shell.waits && shell.tag.is_none() {
+        HEALTH_OK
+    } else {
+        job_health(kind, shell.started, last_active, now)
+    };
     BgJob {
         kind,
         since: shell.started,
         last_active,
-        health: job_health(kind, shell.started, last_active, now),
+        health,
     }
+}
+
+/// `lsof -Ftan` → regular files open for writing (`w` or `u` access), deduplicated.
+pub fn parse_lsof_written(output: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let (mut mode, mut regular) = (' ', false);
+    for line in output.lines() {
+        let Some(field) = line.chars().next() else {
+            continue;
+        };
+        let value = &line[field.len_utf8()..];
+        match field {
+            'p' | 'f' => (mode, regular) = (' ', false),
+            'a' => mode = value.chars().next().unwrap_or(' '),
+            't' => regular = value == "REG",
+            'n' if regular
+                && matches!(mode, 'w' | 'u')
+                && value.starts_with('/')
+                && out.len() < WRITTEN_FILES_MAX
+                && !out.iter().any(|known| known == value) =>
+            {
+                out.push(value.to_string());
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Per-window memory of "was this window waiting on background work last poll".
@@ -1129,41 +1182,49 @@ type ShellKey = (u32, i64);
 static GONE: Mutex<Option<GoneTracker>> = Mutex::new(None);
 /// (shell pid, start) → subtree CPU state.
 static CPU_STATES: Mutex<Option<HashMap<ShellKey, CpuState>>> = Mutex::new(None);
-/// (shell pid, start) → the regular file its stdout goes to, once looked up.
-static STDOUT_FILES: Mutex<Option<HashMap<ShellKey, Option<String>>>> = Mutex::new(None);
+/// (shell pid, start) → when its subtree's written files were last listed, and that list.
+type WrittenFiles = HashMap<ShellKey, (i64, Vec<String>)>;
+static WRITTEN_FILES: Mutex<Option<WrittenFiles>> = Mutex::new(None);
 
-/// `lsof -a -p <pid> -d 1 -Fn` → the stdout path when it is a regular file.
-async fn stdout_file(shell: &ShellInfo) -> Option<String> {
+/// Files the shell's subtree has open for writing: its stdout, a `>> log` inside the command, a
+/// log a child opened itself. Listed with `lsof` at most every 30 s; the mtimes are read each poll.
+async fn written_files(shell: &ShellInfo, now: i64) -> Vec<String> {
     let key = (shell.pid, shell.started);
-    if let Some(known) = STDOUT_FILES
+    let known = WRITTEN_FILES
         .lock()
         .ok()
-        .and_then(|cache| cache.as_ref().and_then(|map| map.get(&key).cloned()))
-    {
-        return known;
-    }
-    let pid = shell.pid.to_string();
-    let output = run_bounded("/usr/sbin/lsof", &["-a", "-p", &pid, "-d", "1", "-Fn"]).await;
-    let path = output
-        .as_deref()
-        .and_then(parse_lsof_cwd)
-        .filter(|path| path.starts_with('/') && Path::new(path).is_file());
-    if output.is_some() {
-        if let Ok(mut cache) = STDOUT_FILES.lock() {
-            let map = cache.get_or_insert_with(HashMap::new);
-            if map.len() > 512 {
-                map.clear();
-            }
-            map.insert(key, path.clone());
+        .and_then(|cache| cache.as_ref().and_then(|map| map.get(&key).cloned()));
+    if let Some((checked, paths)) = &known {
+        if now - checked < WRITTEN_FILES_REFRESH_SECONDS {
+            return paths.clone();
         }
     }
-    path
+    let pids = shell
+        .pids
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let paths = run_bounded_partial("/usr/sbin/lsof", &["-w", "-p", &pids, "-Ftan"])
+        .await
+        .map(|text| parse_lsof_written(&text))
+        .or_else(|| known.map(|(_, paths)| paths))
+        .unwrap_or_default();
+    if let Ok(mut cache) = WRITTEN_FILES.lock() {
+        cache
+            .get_or_insert_with(HashMap::new)
+            .insert(key, (now, paths.clone()));
+    }
+    paths
 }
 
 /// Background shell jobs per window pid (servers excluded), with their liveness evidence.
 async fn collect_shell_jobs(trees: &HashMap<u32, TreeFacts>, now: i64) -> HashMap<u32, Vec<BgJob>> {
     if trees.values().all(|tree| tree.shells.is_empty()) {
         if let Ok(mut cache) = CPU_STATES.lock() {
+            *cache = None;
+        }
+        if let Ok(mut cache) = WRITTEN_FILES.lock() {
             *cache = None;
         }
         return HashMap::new();
@@ -1190,15 +1251,22 @@ async fn collect_shell_jobs(trees: &HashMap<u32, TreeFacts>, now: i64) -> HashMa
             let cpu_moved = CPU_STATES.lock().ok().map(|mut cache| {
                 update_cpu(cache.get_or_insert_with(HashMap::new), key, total, now)
             });
-            let output_mtime = stdout_file(shell)
+            let output_mtime = written_files(shell, now)
                 .await
-                .and_then(|path| modified_seconds(Path::new(&path)));
+                .iter()
+                .filter_map(|path| modified_seconds(Path::new(path)))
+                .max();
             out.entry(window_pid)
                 .or_default()
                 .push(shell_job(shell, output_mtime, cpu_moved, now));
         }
     }
     if let Ok(mut cache) = CPU_STATES.lock() {
+        if let Some(map) = cache.as_mut() {
+            map.retain(|key, _| seen.contains(key));
+        }
+    }
+    if let Ok(mut cache) = WRITTEN_FILES.lock() {
         if let Some(map) = cache.as_mut() {
             map.retain(|key, _| seen.contains(key));
         }
@@ -1829,6 +1897,7 @@ mod tests {
             started: 100,
             pids: pids.to_vec(),
             tag,
+            waits: false,
         }
     }
 
@@ -1923,6 +1992,51 @@ mod tests {
         );
         let stuck = shell_job(&shell(&[10], None), None, Some(now - 16 * 60), now);
         assert_eq!(stuck.health, HEALTH_QUIET);
+
+        // A wait loop is silent by design; one with a real job inside is still watched.
+        let mut waiting = shell(&[10, 11], None);
+        waiting.waits = true;
+        assert_eq!(
+            shell_job(&waiting, None, Some(now - 60 * 60), now).health,
+            HEALTH_OK
+        );
+        waiting.tag = Some(TAG_CODEX);
+        assert_eq!(
+            shell_job(&waiting, None, Some(now - 60 * 60), now).health,
+            HEALTH_QUIET
+        );
+    }
+
+    #[test]
+    fn wait_loops_are_recognised_from_the_command() {
+        let claude = "/bin/zsh -c source /Users/robin/.claude/shell-snapshots/snapshot-zsh-1.sh 2>/dev/null || true && setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL 2>/dev/null || true && { \\builtin unalias -- 'unsetenv'; \\builtin unset -f -- 'unsetenv'; } >/dev/null 2>&1 || true && eval ";
+        assert!(is_wait_loop(&format!(
+            "{claude}'until ! grep -q '^176b' 当前.txt; do sleep 30; done' < /dev/null && pwd -P >| /tmp/claude-8d01-cwd"
+        )));
+        assert!(is_wait_loop("bash -c while true;do sleep 5;done"));
+        assert!(!is_wait_loop(&format!(
+            "{claude}'python3 tools/队列.py >> 队列.log 2>&1' < /dev/null && pwd -P >| /tmp/x"
+        )));
+        assert!(!is_wait_loop("zsh -c sleep 600"));
+        assert!(!is_wait_loop(
+            "zsh -c python3 run.py --until-done --sleepless"
+        ));
+    }
+
+    #[test]
+    fn written_files_are_regular_files_open_for_writing() {
+        let lsof = "p40277\nfcwd\na \ntDIR\nn/Users/robin\nftxt\na \ntREG\nn/bin/zsh\nf0\nar\ntCHR\nn/dev/null\n\
+            f1\naw\ntREG\nn/private/tmp/tasks/b.output\nf2\naw\ntREG\nn/private/tmp/tasks/b.output\n\
+            p40278\nf3\nar\ntREG\nn/Users/robin/当前.txt\nf4\nau\ntREG\nn/Users/robin/回执/codex-176b美术.log\n\
+            f5\naw\ntPIPE\nn->0x1\n";
+        assert_eq!(
+            parse_lsof_written(lsof),
+            vec![
+                "/private/tmp/tasks/b.output".to_string(),
+                "/Users/robin/回执/codex-176b美术.log".to_string()
+            ]
+        );
+        assert!(parse_lsof_written("").is_empty());
     }
 
     #[test]
@@ -1942,6 +2056,18 @@ mod tests {
         assert_eq!(update_cpu(&mut states, (1, 0), 5.3, 102), 100); // +0.3 s: not moving
         assert_eq!(update_cpu(&mut states, (1, 0), 6.0, 104), 104); // +0.7 s: moving
         assert_eq!(update_cpu(&mut states, (1, 0), 6.0, 500), 104);
+
+        // 10-17 僵尸列车: Codex waiting on remote generation gains ~0.06 s a poll. That adds up.
+        let mut slow = HashMap::new();
+        assert_eq!(update_cpu(&mut slow, (2, 0), 1.33, 0), 0);
+        let mut moved = 0;
+        for poll in 1..=12 {
+            moved = update_cpu(&mut slow, (2, 0), 1.33 + 0.06 * poll as f64, poll * 2);
+        }
+        assert_eq!(moved, 18, "+0.54 s reached on the 9th poll");
+        // A child exits and its time leaves the sum; growth counts from the new, lower total.
+        assert_eq!(update_cpu(&mut slow, (2, 0), 0.2, 30), 18);
+        assert_eq!(update_cpu(&mut slow, (2, 0), 0.75, 32), 32);
     }
 
     fn merge_one(
