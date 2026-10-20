@@ -632,6 +632,17 @@ pub fn is_service(shell: &ShellInfo, listening: &std::collections::HashSet<u32>)
     shell.pids.iter().any(|pid| listening.contains(pid))
 }
 
+/// Job or server is decided the first time a shell is seen and kept: a job that later starts a
+/// listener (headless Chrome's `--remote-debugging-port`, a test's temporary server) stays a job,
+/// so it does not drop out of the jobs and get reported as "后台断了".
+pub fn sticky_service(
+    known: &mut HashMap<(u32, i64), bool>,
+    key: (u32, i64),
+    service_now: bool,
+) -> bool {
+    *known.entry(key).or_insert(service_now)
+}
+
 /// `ps` cputime `[D-][H:]MM:SS[.ss]` → seconds.
 pub fn parse_cpu_time(text: &str) -> Option<f64> {
     let (days, rest) = match text.split_once('-') {
@@ -1185,6 +1196,8 @@ static CPU_STATES: Mutex<Option<HashMap<ShellKey, CpuState>>> = Mutex::new(None)
 /// (shell pid, start) → when its subtree's written files were last listed, and that list.
 type WrittenFiles = HashMap<ShellKey, (i64, Vec<String>)>;
 static WRITTEN_FILES: Mutex<Option<WrittenFiles>> = Mutex::new(None);
+/// (shell pid, start) → whether it was a server when first seen.
+static SHELL_KINDS: Mutex<Option<HashMap<ShellKey, bool>>> = Mutex::new(None);
 
 /// Files the shell's subtree has open for writing: its stdout, a `>> log` inside the command, a
 /// log a child opened itself. Listed with `lsof` at most every 30 s; the mtimes are read each poll.
@@ -1227,6 +1240,9 @@ async fn collect_shell_jobs(trees: &HashMap<u32, TreeFacts>, now: i64) -> HashMa
         if let Ok(mut cache) = WRITTEN_FILES.lock() {
             *cache = None;
         }
+        if let Ok(mut cache) = SHELL_KINDS.lock() {
+            *cache = None;
+        }
         return HashMap::new();
     }
     // No listener at all makes lsof exit 1, which reads as "nothing listening".
@@ -1240,12 +1256,22 @@ async fn collect_shell_jobs(trees: &HashMap<u32, TreeFacts>, now: i64) -> HashMa
         .unwrap_or_default();
     let mut out: HashMap<u32, Vec<BgJob>> = HashMap::new();
     let mut seen = std::collections::HashSet::new();
+    let mut all_shells = std::collections::HashSet::new();
     for (&window_pid, tree) in trees {
         for shell in &tree.shells {
-            if is_service(shell, &listening) {
+            let key = (shell.pid, shell.started);
+            all_shells.insert(key);
+            let service_now = is_service(shell, &listening);
+            let service = SHELL_KINDS
+                .lock()
+                .ok()
+                .map(|mut cache| {
+                    sticky_service(cache.get_or_insert_with(HashMap::new), key, service_now)
+                })
+                .unwrap_or(service_now);
+            if service {
                 continue;
             }
-            let key = (shell.pid, shell.started);
             seen.insert(key);
             let total: f64 = shell.pids.iter().filter_map(|pid| cpu.get(pid)).sum();
             let cpu_moved = CPU_STATES.lock().ok().map(|mut cache| {
@@ -1269,6 +1295,11 @@ async fn collect_shell_jobs(trees: &HashMap<u32, TreeFacts>, now: i64) -> HashMa
     if let Ok(mut cache) = WRITTEN_FILES.lock() {
         if let Some(map) = cache.as_mut() {
             map.retain(|key, _| seen.contains(key));
+        }
+    }
+    if let Ok(mut cache) = SHELL_KINDS.lock() {
+        if let Some(map) = cache.as_mut() {
+            map.retain(|key, _| all_shells.contains(key));
         }
     }
     for jobs in out.values_mut() {
@@ -2278,5 +2309,19 @@ mod tests {
             println!("{window:?}");
         }
         println!("{:?}", report.machine);
+    }
+
+    #[test]
+    fn job_shell_stays_a_job_when_a_listener_appears_later() {
+        let mut known = HashMap::new();
+        // First seen without a listener: a job.
+        assert!(!sticky_service(&mut known, (10, 100), false));
+        // Headless Chrome opens a debug port mid-run: still a job, so it never vanishes.
+        assert!(!sticky_service(&mut known, (10, 100), true));
+        // A shell that is a server from the start stays one after its listener blips off.
+        assert!(sticky_service(&mut known, (20, 100), true));
+        assert!(sticky_service(&mut known, (20, 100), false));
+        // Same pid reused by a new shell (different start) is judged afresh.
+        assert!(sticky_service(&mut known, (10, 200), true));
     }
 }
