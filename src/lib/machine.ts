@@ -1,4 +1,4 @@
-import type { Language, MachineStatus, UnityProcess } from "../types";
+import type { ButlerStatus, Language, MachineStatus, UnityProcess } from "../types";
 import { copy } from "./i18n";
 
 /** Above this, memory reads as tight. */
@@ -153,4 +153,46 @@ export function machineSectionHeight(status: MachineStatus | null): number {
   const { rows, hidden } = visibleUnityRows(status);
   const lines = rows.length + (hidden > 0 ? 1 : 0);
   return MACHINE_CARD_GAP + MACHINE_CARD_BASE + (lines > 0 ? MACHINE_ROWS_OFFSET + lines * MACHINE_ROW_HEIGHT : 0);
+}
+
+/** Butler readings older than this many hours read as "hasn't run". */
+export const BUTLER_STALE_HOURS = 26;
+/** A fastest-growing path is only worth a line from this many GB up. */
+export const BUTLER_GROWTH_MIN_G = 1;
+
+/** Failed reads keep the last butler reading (the caller passes `undefined` for a failed read). */
+export function mergeButlerStatus(previous: ButlerStatus | null, next: ButlerStatus | null | undefined): ButlerStatus | null {
+  return next === undefined ? previous : next;
+}
+
+export function butlerMode(status: ButlerStatus): "dry" | "clean" | null {
+  if (status.mode === "列") return "dry";
+  if (status.mode === "删") return "clean";
+  return null;
+}
+
+/** Whole hours since the last run, or null when the summary carries no time. */
+export function butlerAgeHours(status: ButlerStatus, nowSeconds: number): number | null {
+  if (status.time == null) return null;
+  return Math.max(0, Math.floor((nowSeconds - status.time) / 3600));
+}
+
+export function butlerStale(status: ButlerStatus, nowSeconds: number): boolean {
+  const hours = butlerAgeHours(status, nowSeconds);
+  return hours !== null && (nowSeconds - (status.time ?? 0)) / 3600 > BUTLER_STALE_HOURS;
+}
+
+export function formatClock(seconds: number): string {
+  const date = new Date(seconds * 1000);
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+export function formatG(value: number): string {
+  return value.toFixed(1);
+}
+
+/** Last path segment: "~/.codex" -> ".codex". */
+export function pathTail(path: string): string {
+  const parts = path.replace(/\/+$/, "").split("/");
+  return parts[parts.length - 1] || path;
 }

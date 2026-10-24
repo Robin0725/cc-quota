@@ -1,7 +1,7 @@
 import { useState } from "react";
 import originalOrbReference from "../../docs/images/quota-orb.png";
 import type { CSSProperties } from "react";
-import { BASE_PANEL_HEIGHT, mockClaudeWindows, mockClaudeWindowsReport, mockDurationWindows, mockMachineStatus, mockMachineStatusAlert, mockProviderDescriptors, mockProviderSnapshots, mockQuotaExtras } from "../lib/bridge";
+import { BASE_PANEL_HEIGHT, mockButlerStatus, mockClaudeWindows, mockClaudeWindowsReport, mockDurationWindows, mockMachineStatus, mockMachineStatusAlert, mockProviderDescriptors, mockProviderSnapshots, mockQuotaExtras } from "../lib/bridge";
 import { machineSectionHeight, orbBadge } from "../lib/machine";
 import { compactWindowSize, orbBoxSize, stripLayout, type OrbSize, type StripSize, type WindowsMode } from "../lib/windows";
 import type { ClaudeWindow, Language, MachineJobs, MachineStatus, ProviderSnapshot } from "../types";
@@ -141,7 +141,7 @@ export function DesignPlayground() {
   const preview = edgeState
     ? (
       <div className={`design-edge-frame${edgeState.dark ? " design-edge-frame--dark" : ""}`}>
-        <EdgePanel key={edgeState.value} preview={{ left: search.has("left"), report: edgeState.empty ? { windows: [], machine: { unity: 0, codex: 0 } } : edgeState.tiers ? { ...mockClaudeWindowsReport(), windows: [...mockClaudeWindowsReport().windows, ...mockDurationWindows()] } : mockClaudeWindowsReport(), nowSeconds: Math.floor(Date.now() / 1000), dark: edgeState.dark, message: edgeState.message, pinned: edgeState.pinned, away: edgeState.away, quota: { snapshots: mockProviderSnapshots(), extras, descriptors: mockProviderDescriptors() }, quotaLook: (search.get("ql") as QuotaLook | null) ?? undefined, workingLook: (search.get("wl") as WorkingLook | null) ?? undefined, externalLook: (search.get("xl") as WorkingLook | null) ?? undefined, machine: search.has("alert") ? mockMachineStatusAlert() : mockMachineStatus(), machineOpen: search.has("mopen") }} />
+        <EdgePanel key={edgeState.value} preview={{ left: search.has("left"), report: edgeState.empty ? { windows: [], machine: { unity: 0, codex: 0 } } : edgeState.tiers ? { ...mockClaudeWindowsReport(), windows: [...mockClaudeWindowsReport().windows, ...mockDurationWindows()] } : mockClaudeWindowsReport(), nowSeconds: Math.floor(Date.now() / 1000), dark: edgeState.dark, message: edgeState.message, pinned: edgeState.pinned, away: edgeState.away, quota: { snapshots: mockProviderSnapshots(), extras, descriptors: mockProviderDescriptors() }, quotaLook: (search.get("ql") as QuotaLook | null) ?? undefined, workingLook: (search.get("wl") as WorkingLook | null) ?? undefined, externalLook: (search.get("xl") as WorkingLook | null) ?? undefined, machine: search.has("alert") ? mockMachineStatusAlert() : mockMachineStatus(), machineOpen: search.has("mopen"), butler: mockButlerStatus() }} />
       </div>
     )
     : windowState

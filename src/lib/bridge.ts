@@ -1,4 +1,4 @@
-import type { BgJob, ClaudeWindow, ClaudeWindowsReport, FocusTabResult, MachineStatus, ProviderDescriptorDto, ProviderId, ProviderSnapshot, QuotaExtras, WidgetPreferences } from "../types";
+import type { BgJob, ButlerStatus, ClaudeWindow, ClaudeWindowsReport, FocusTabResult, MachineStatus, ProviderDescriptorDto, ProviderId, ProviderSnapshot, QuotaExtras, WidgetPreferences } from "../types";
 
 const defaultPreferences: WidgetPreferences = { locked: false, alwaysOnTop: true, widgetVisible: false, pinnedProvider: null, autoRotateSeconds: 12, language: "zh-CN" };
 /** The orb's own square (orb + margin). Mutable: the orb has three sizes; see `setOrbBox`. */
@@ -190,6 +190,40 @@ export async function fetchMachineStatus(): Promise<MachineStatus> {
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<MachineStatus>("get_machine_status");
 }
+
+/** Disk butler summary, or null when the butler has never written one. */
+export async function fetchButlerStatus(): Promise<ButlerStatus | null> {
+  if (!isTauri()) return mockButlerStatus();
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<ButlerStatus | null>("get_butler_status");
+}
+
+export async function runButlerNow(): Promise<boolean> {
+  if (!isTauri()) return false;
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<boolean>("run_butler_now");
+}
+
+export async function openButlerReport(): Promise<boolean> {
+  if (!isTauri()) return false;
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<boolean>("open_butler_report");
+}
+
+/** Designer mock: a dry run that found 13.3 G cleanable and one project that grew fast. */
+export const mockButlerStatus = (): ButlerStatus => ({
+  time: Math.floor(Date.now() / 1000) - 35 * 60,
+  mode: "列",
+  tight: true,
+  freeBeforeG: 28,
+  freeAfterG: 28,
+  cleanableG: 13.3,
+  cleanedG: 0,
+  alerts: [{ project: "永夜挽歌", path: "~/Documents/cocos-slice-test", growG: 6.2 }],
+  topGrowth: [{ path: "~/.codex", sizeG: 36.2, growG: 2.1 }],
+  reportPath: "/tmp/butler-report.md",
+  running: false,
+});
 
 export async function fetchSnapshots(force = false): Promise<ProviderSnapshot[]> {
   if (!isTauri()) return mockProviderSnapshots();

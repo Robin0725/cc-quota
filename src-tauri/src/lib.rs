@@ -7,6 +7,7 @@ mod focus;
 mod hit_test;
 mod inbox_quota;
 mod launch;
+mod butler;
 mod machine;
 mod models;
 mod providers;
@@ -2336,6 +2337,7 @@ pub fn run() {
                 }
             });
             tauri::async_runtime::spawn(claude_windows::run_windows_publisher());
+            tauri::async_runtime::spawn(butler::run_butler_scheduler());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -2352,6 +2354,9 @@ pub fn run() {
             get_provider_focus_state,
             get_provider_descriptors,
             machine::get_machine_status,
+            butler::get_butler_status,
+            butler::run_butler_now,
+            butler::open_butler_report,
             claude_windows::get_claude_windows,
             claude_windows::focus_terminal_tab,
             hit_test::set_hit_regions,

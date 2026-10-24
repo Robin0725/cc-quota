@@ -246,4 +246,45 @@ describe("EdgePanel sidebar controls", () => {
     const alert = render(<EdgePanel preview={{ report, nowSeconds: now, machine: mockMachineStatusAlert() }} />);
     expect(alert.container.querySelectorAll(".ep-machine-head .is-alert")).toHaveLength(2);
   });
+
+  describe("butler section in 本机 detail", () => {
+    const report = { windows: mockClaudeWindows(now), machine: { unity: 0, codex: 0 } };
+    const base = { time: now - 600, mode: "列", cleanableG: 13.3, cleanedG: 0, freeAfterG: 28, topGrowth: [{ path: "~/.codex", growG: 2.1 }], alerts: [{ project: "永夜挽歌" }], reportPath: "/x/r.md", running: false };
+    const show = (butler?: typeof base) =>
+      render(<EdgePanel preview={{ report, nowSeconds: now, machine: mockMachineStatus(), machineOpen: true, butler }} />).container;
+
+    it("dry run shows 可清, fastest growth, ticket and enabled buttons", () => {
+      const c = show(base);
+      const text = c.querySelector(".ep-butler")!.textContent!;
+      expect(text).toContain("试运行（只列）");
+      expect(text).toContain("可清 13.3 G");
+      expect(text).toContain("剩余 28.0 G");
+      expect(text).toContain("涨最快：.codex +2.1 G");
+      expect(text).toContain("已给 永夜挽歌 发单");
+      const buttons = c.querySelectorAll<HTMLButtonElement>(".ep-butler-btn");
+      expect(buttons[0].textContent).toBe("现在清一轮");
+      expect(buttons[0].disabled).toBe(false);
+    });
+
+    it("auto-clean mode shows 清了 and disables the button while running", () => {
+      const c = show({ ...base, mode: "删", cleanedG: 8.2, running: true });
+      const text = c.querySelector(".ep-butler")!.textContent!;
+      expect(text).toContain("自动清");
+      expect(text).toContain("清了 8.2 G");
+      const first = c.querySelector<HTMLButtonElement>(".ep-butler-btn")!;
+      expect(first.textContent).toBe("清理中…");
+      expect(first.disabled).toBe(true);
+    });
+
+    it("turns amber after 26 hours", () => {
+      const c = show({ ...base, time: now - 30 * 3600 });
+      const head = c.querySelector(".ep-butler-head")!;
+      expect(head.textContent).toBe("管家 30 小时没跑");
+      expect(head.classList.contains("is-stale")).toBe(true);
+    });
+
+    it("renders nothing without butler data", () => {
+      expect(show(undefined).querySelector(".ep-butler")).toBeNull();
+    });
+  });
 });

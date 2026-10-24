@@ -73,6 +73,23 @@ export interface MachineStatus {
   unity: UnityProcess[] | null;
 }
 
+/** Disk butler summary from `get_butler_status` (src-tauri/src/butler.rs); every field may be absent. */
+export interface ButlerStatus {
+  time?: number | null;
+  /** "列" = dry run (lists only), "删" = real cleaning. */
+  mode?: string | null;
+  tight?: boolean | null;
+  freeBeforeG?: number | null;
+  freeAfterG?: number | null;
+  cleanableG?: number | null;
+  cleanedG?: number | null;
+  alerts?: { project?: string | null; path?: string | null; growG?: number | null }[];
+  topGrowth?: { path?: string | null; sizeG?: number | null; growG?: number | null }[];
+  reportPath?: string | null;
+  running?: boolean;
+  ageSeconds?: number | null;
+}
+
 /** One live Claude Code terminal from `get_claude_windows` (see src-tauri/src/claude_windows.rs). */
 export type ClaudeWindowState = "needsYou" | "approval" | "external" | "working" | "idle";
 
