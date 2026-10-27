@@ -3,14 +3,15 @@ import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import { AppWindow, Minus, Plus, FolderSimple, PushPin, TerminalWindow, TextAa } from "@phosphor-icons/react";
 import { LaunchMenu } from "./LaunchMenu";
 import { EdgeMachine } from "./EdgeMachine";
+import { EdgeBoard } from "./EdgeBoard";
 import { mergeButlerStatus, mergeMachineStatus } from "../lib/machine";
-import { EDGE_MAX_FONT, EDGE_MIN_FONT, clampEdgeWidth, edgeBringFront, edgePanelClose, fetchCachedSnapshots, fetchClaudeWindows, fetchButlerStatus, fetchMachineStatus, openButlerReport, runButlerNow, fetchProviderDescriptors, fetchQuotaExtras, focusTerminalTab, getAwayMode, getEdgeSettings, getPreferences, listenEdgePanel, listenEdgePin, listenEdgeSide, listenQuotaExtras, listenSnapshots, setAwayMode, setEdgeFont, setEdgeMode, setEdgeWidth, setSubscriptionExpiry } from "../lib/bridge";
+import { EDGE_MAX_FONT, EDGE_MIN_FONT, clampEdgeWidth, edgeBringFront, edgePanelClose, fetchCachedSnapshots, fetchClaudeWindows, fetchBoard, fetchButlerStatus, fetchMachineStatus, openBoardWindow, openButlerReport, runButlerNow, fetchProviderDescriptors, fetchQuotaExtras, focusTerminalTab, getAwayMode, getEdgeSettings, getPreferences, listenEdgePanel, listenEdgePin, listenEdgeSide, listenQuotaExtras, listenSnapshots, setAwayMode, setEdgeFont, setEdgeMode, setEdgeWidth, setSubscriptionExpiry } from "../lib/bridge";
 import { clampPercent, isSnapshotDisplayable, quotaTier } from "../lib/format";
 import { dailyQuota, formatBalance, shownRelays, useMinuteNow, windowCountdown } from "../lib/countdown";
 import { ExpiryPicker, SubscriptionChip } from "./Subscription";
 import { copy, normalizeLanguage } from "../lib/i18n";
 import { bgGroups, bgRecentText, bgSilentSince, DURATION_TIERS, durationTier, edgeModeOf, focusMessage, formatRunTime, groupByProject, isLongRunning, nextEdgeMode, showsDuration, isCodexWindow, machineJobsText, readWindowsSort, sortWindows, stateText, summaryState, windowKind, WINDOWS_POLL_MS, writeWindowsSort, type WindowsSort } from "../lib/windows";
-import type { ButlerStatus, MachineStatus, ClaudeWindow, ClaudeWindowState, ClaudeWindowsReport, Language, ProviderDescriptorDto, ProviderSnapshot, QuotaExtras, UsageWindow } from "../types";
+import type { BoardData, ButlerStatus, MachineStatus, ClaudeWindow, ClaudeWindowState, ClaudeWindowsReport, Language, ProviderDescriptorDto, ProviderSnapshot, QuotaExtras, UsageWindow } from "../types";
 
 /** Matches `edge::SHORTCUT_LABEL` in Rust. */
 export const EDGE_SHORTCUT = "⌃⌥⌘T";
@@ -18,6 +19,8 @@ export const EDGE_SHORTCUT = "⌃⌥⌘T";
 export const AWAY_POLL_MS = 3_000;
 /** Same pace as the orb card while expanded. */
 const MACHINE_POLL_MS = 3_000;
+/** The task row only re-reads the board file (no script run), so it can be slow. */
+const BOARD_ROW_POLL_MS = 30_000;
 
 /** How the quota block draws: plain text lines, or a bar per window (user 10-14 picked bars). */
 export type QuotaLook = "text" | "bars";
@@ -28,7 +31,7 @@ export const EDGE_LOOK: { quota: QuotaLook; working: WorkingLook; external: Work
 
 interface Props {
   /** Playground: fixed data, always open, no bridge calls. */
-  preview?: { left?: boolean; report: ClaudeWindowsReport; language?: Language; nowSeconds: number; message?: string; dark?: boolean; pinned?: boolean; away?: boolean; quota?: EdgeQuota; quotaLook?: QuotaLook; workingLook?: WorkingLook; externalLook?: WorkingLook; machine?: MachineStatus; machineOpen?: boolean; butler?: ButlerStatus };
+  preview?: { left?: boolean; report: ClaudeWindowsReport; language?: Language; nowSeconds: number; message?: string; dark?: boolean; pinned?: boolean; away?: boolean; quota?: EdgeQuota; quotaLook?: QuotaLook; workingLook?: WorkingLook; externalLook?: WorkingLook; machine?: MachineStatus; machineOpen?: boolean; butler?: ButlerStatus; board?: BoardData };
 }
 
 /** Quota block data; the playground and tests pass it in, the desktop build reads it from Rust. */
@@ -282,6 +285,7 @@ export function EdgePanel({ preview }: Props) {
   const drag = useRef<{ startX: number; startWidth: number; width: number; frame: number | null } | null>(null);
   const [machine, setMachine] = useState<MachineStatus | null>(preview?.machine ?? null);
   const [butler, setButler] = useState<ButlerStatus | null>(preview?.butler ?? null);
+  const [board, setBoard] = useState<BoardData | null>(preview?.board ?? null);
   const [quota, setQuota] = useState<EdgeQuota>(preview?.quota ?? { snapshots: [], extras: null, descriptors: [] });
   const t = copy[language];
 
@@ -346,6 +350,25 @@ export function EdgePanel({ preview }: Props) {
           setNowSeconds(Math.floor(Date.now() / 1000));
           timer = window.setTimeout(() => void poll(), WINDOWS_POLL_MS);
         }
+      }
+    };
+    void poll();
+    return () => { cancelled = true; if (timer !== undefined) window.clearTimeout(timer); };
+  }, [open, preview]);
+
+  // Task board counts: only re-reads the JSON; the board window runs the collector.
+  useEffect(() => {
+    if (preview || !open) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const poll = async () => {
+      try {
+        const result = await fetchBoard(false);
+        if (!cancelled && result.data) setBoard(result.data);
+      } catch {
+        // Keep the last counts.
+      } finally {
+        if (!cancelled) timer = window.setTimeout(() => void poll(), BOARD_ROW_POLL_MS);
       }
     };
     void poll();
@@ -560,6 +583,7 @@ export function EdgePanel({ preview }: Props) {
         )) : sorted.map(renderRow)}
       </div>
       {preview && !preview.machine ? null : <EdgeMachine status={machine} language={language} initialOpen={preview?.machineOpen} butler={butler} nowSeconds={preview?.nowSeconds} onRunButler={() => { setButler((previous) => (previous ? { ...previous, running: true } : previous)); void runButlerNow().catch(() => undefined); }} onOpenReport={() => { void openButlerReport().catch(() => undefined); }} />}
+      {preview && !preview.board ? null : <EdgeBoard data={board} language={language} onOpen={() => { void openBoardWindow().catch(() => undefined); }} />}
       {machineLine ? <footer className="ep-footer">{machineLine}</footer> : null}
     </main>
   );

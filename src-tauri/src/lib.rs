@@ -7,6 +7,7 @@ mod focus;
 mod hit_test;
 mod inbox_quota;
 mod launch;
+mod board;
 mod butler;
 mod machine;
 mod models;
@@ -2354,6 +2355,9 @@ pub fn run() {
             get_provider_focus_state,
             get_provider_descriptors,
             machine::get_machine_status,
+            board::get_board,
+            board::open_board_file,
+            board::open_board_window,
             butler::get_butler_status,
             butler::run_butler_now,
             butler::open_butler_report,
@@ -2376,6 +2380,9 @@ pub fn run() {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                 }
+                return;
+            }
+            if window.label() == board::BOARD_LABEL {
                 return;
             }
             if let WindowEvent::CloseRequested { api, .. } = event {

@@ -188,3 +188,35 @@ export interface QuotaExtras {
   relays: RelaySnapshot[];
   expiry: Record<string, ExpiryInfo>;
 }
+
+/** One card of the task board (`看板.json`, written by `工具间/看板/看板.py`). */
+export interface BoardCard {
+  id: string;
+  标题: string;
+  项目: string;
+  线: string;
+  类别: string;
+  状态: string;
+  来源: string;
+  日期: string | null;
+  截止: string | null;
+  完成日: string | null;
+  摘要: string;
+  路径: string | null;
+}
+
+export interface BoardData {
+  生成时间: string;
+  类别: string[];
+  状态: string[];
+  项目: string[];
+  卡: BoardCard[];
+  漏读: string[];
+}
+
+/** `get_board` result: the parsed file (or null) plus how the refresh went. */
+export interface BoardResult {
+  data: BoardData | null;
+  scriptMissing: boolean;
+  runFailed: boolean;
+}

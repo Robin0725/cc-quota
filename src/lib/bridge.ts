@@ -1,4 +1,5 @@
-import type { BgJob, ButlerStatus, ClaudeWindow, ClaudeWindowsReport, FocusTabResult, MachineStatus, ProviderDescriptorDto, ProviderId, ProviderSnapshot, QuotaExtras, WidgetPreferences } from "../types";
+import { mockBoard } from "./board";
+import type { BgJob, BoardResult, ButlerStatus, ClaudeWindow, ClaudeWindowsReport, FocusTabResult, MachineStatus, ProviderDescriptorDto, ProviderId, ProviderSnapshot, QuotaExtras, WidgetPreferences } from "../types";
 
 const defaultPreferences: WidgetPreferences = { locked: false, alwaysOnTop: true, widgetVisible: false, pinnedProvider: null, autoRotateSeconds: 12, language: "zh-CN" };
 /** The orb's own square (orb + margin). Mutable: the orb has three sizes; see `setOrbBox`. */
@@ -702,4 +703,23 @@ export async function listenQuotaExtras(handler: (value: QuotaExtras) => void): 
   if (!isTauri()) return () => undefined;
   const { listen } = await import("@tauri-apps/api/event");
   return listen<QuotaExtras>("quota-extras-changed", (event) => handler(event.payload));
+}
+
+/** Task board: re-reads `看板.json`; with `refresh` the collector script runs first. */
+export async function fetchBoard(refresh = false): Promise<BoardResult> {
+  if (!isTauri()) return { data: mockBoard(), scriptMissing: false, runFailed: false };
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<BoardResult>("get_board", { refresh });
+}
+
+export async function openBoardWindow(): Promise<boolean> {
+  if (!isTauri()) return false;
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<boolean>("open_board_window");
+}
+
+export async function openBoardFile(path: string): Promise<boolean> {
+  if (!isTauri()) return false;
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<boolean>("open_board_file", { path });
 }
