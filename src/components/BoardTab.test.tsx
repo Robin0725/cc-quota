@@ -13,9 +13,10 @@ vi.mock("../lib/bridge", async (importOriginal) => ({ ...(await importOriginal<t
 const now = new Date(2026, 9, 27, 12, 0, 0);
 const nowSeconds = Math.floor(now.getTime() / 1000);
 
-function panel(board: BoardData = mockBoard(now), tab: "quota" | "tasks" = "tasks") {
-  return render(<EdgePanel preview={{ report: mockClaudeWindowsReport(nowSeconds), nowSeconds, board, tab }} />);
+function panel(board: BoardData = mockBoard(now), drawer: "closed" | "half" | "full" = "half") {
+  return render(<EdgePanel preview={{ report: mockClaudeWindowsReport(nowSeconds), nowSeconds, board, drawer }} />);
 }
+const drawerState = (container: HTMLElement) => container.querySelector(".bt-drawer")!.className.match(/is-(closed|half|full)/)![1];
 const text = (el: Element | null | undefined) => el?.textContent ?? "";
 const click = (el: Element | null) => fireEvent.click(el!);
 
@@ -26,25 +27,37 @@ describe("task tab", () => {
   });
   afterEach(cleanup);
 
-  it("switches between the quota page and the task page, with a red dot for 等你", () => {
-    const { container } = panel(mockBoard(now), "quota");
-    expect(container.querySelector(".bt")).toBeNull();
+  it("quota page stays put; the dock opens the drawer, the handle and buttons move it between half, full and closed", () => {
+    const { container } = panel(mockBoard(now), "closed");
     expect(container.querySelector(".ep-rows")).not.toBeNull();
-    const tasks = container.querySelector("#ep-tab-tasks")!;
-    expect(text(tasks.querySelector(".ep-tab-dot"))).toBe("3");
-    click(tasks);
-    expect(container.querySelector(".bt")).not.toBeNull();
-    expect(container.querySelector(".ep-rows")).toBeNull();
-    expect(tasks.getAttribute("aria-selected")).toBe("true");
-    click(container.querySelector("#ep-tab-quota"));
+    expect(container.querySelector(".ep-tabs")).toBeNull();
+    expect(drawerState(container)).toBe("closed");
+    const dock = container.querySelector(".bt-dock")!;
+    expect(dock.className).toContain("has-wait");
+    expect(text(dock.querySelector(".bt-dock-num"))).toBe("3");
+    click(dock);
+    expect(drawerState(container)).toBe("half");
     expect(container.querySelector(".ep-rows")).not.toBeNull();
+    const grab = container.querySelector(".bt-grab")!;
+    fireEvent.pointerDown(grab, { clientY: 300 });
+    fireEvent.pointerUp(grab, { clientY: 200 });
+    expect(drawerState(container)).toBe("full");
+    fireEvent.pointerDown(grab, { clientY: 200 });
+    fireEvent.pointerUp(grab, { clientY: 300 });
+    expect(drawerState(container)).toBe("half");
+    click(container.querySelector(".bt-head .bt-icon"));
+    expect(drawerState(container)).toBe("full");
+    click(container.querySelector(`.bt-head .bt-icon[aria-label="收起"]`));
+    expect(drawerState(container)).toBe("closed");
   });
 
-  it("hides the red dot at zero", () => {
+  it("the dock is calm when nothing waits", () => {
     const board = mockBoard(now);
     board.卡 = board.卡.filter((card) => card.状态 !== "等你");
-    const { container } = panel(board, "quota");
-    expect(container.querySelector(".ep-tab-dot")).toBeNull();
+    const { container } = panel(board, "closed");
+    const dock = container.querySelector(".bt-dock")!;
+    expect(dock.className).not.toContain("has-wait");
+    expect(text(dock.querySelector(".bt-dock-num"))).toBe("5");
   });
 
   it("number strip filters by one status and toggles off", () => {
@@ -61,7 +74,7 @@ describe("task tab", () => {
 
   it("category tabs filter too", () => {
     const { container } = panel();
-    const tab = [...container.querySelectorAll(".bt-cat-tab")].find((n) => text(n) === "BUG")!;
+    const tab = [...container.querySelectorAll(".bt-cat-tab")].find((n) => text(n.querySelector("b")) === "BUG")!;
     click(tab);
     expect([...container.querySelectorAll(".bt-card-title")].map((n) => text(n)).sort()).toEqual(["战斗里伤害数字偶尔不显示", "存档读取后背包错位"].sort());
   });
@@ -119,7 +132,7 @@ describe("task tab", () => {
     expect(text(normal.querySelector(".bt-btn"))).toBe("派出去");
   });
 
-  it("ticking a card shows the bottom bar; sending to the command desk goes back to the quota page and clears the ticks", async () => {
+  it("ticking a card shows the bottom bar; sending to the command desk closes the drawer and clears the ticks", async () => {
     const { container } = panel();
     expect(container.querySelector(".bt-bar")).toBeNull();
     const boxes = () => [...container.querySelectorAll<HTMLInputElement>(".bt-card input[type=checkbox]")];
@@ -132,11 +145,10 @@ describe("task tab", () => {
     expect(action).toBe("给指挥台");
     expect(args).toHaveLength(4);
     expect(args.filter((_: string, index: number) => index % 2 === 0)).toEqual(["--卡", "--卡"]);
-    await waitFor(() => expect(container.querySelector(".bt")).toBeNull());
-    expect(container.querySelector(".ep-rows")).not.toBeNull();
+    await waitFor(() => expect(drawerState(container)).toBe("closed"));
     expect(text(container.querySelector(".ep-notice"))).toBe("已发给指挥台");
-    // back on the task page nothing is ticked any more
-    click(container.querySelector("#ep-tab-tasks"));
+    // opened again nothing is ticked any more
+    click(container.querySelector(".bt-dock"));
     expect(container.querySelector(".bt-bar")).toBeNull();
   });
 
@@ -147,6 +159,7 @@ describe("task tab", () => {
     click(container.querySelector(".bt-send"));
     await waitFor(() => expect(text(container.querySelector(".ep-notice"))).toBe("指挥台开不起来"));
     expect(container.querySelector(".bt-bar")).not.toBeNull();
+    expect(drawerState(container)).toBe("half");
   });
 
   it("calendar view shows the week strip and the day's cards; list view searches", () => {

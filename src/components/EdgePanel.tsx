@@ -3,7 +3,7 @@ import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import { AppWindow, Minus, Plus, FolderSimple, PushPin, TerminalWindow, TextAa } from "@phosphor-icons/react";
 import { LaunchMenu } from "./LaunchMenu";
 import { EdgeMachine } from "./EdgeMachine";
-import { BoardTab, type BoardNotice } from "./BoardTab";
+import { BoardTab, TaskDock, TaskDrawer, type BoardNotice } from "./BoardTab";
 import { BOARD_POLL_MS, boardCounts, type BoardView } from "../lib/board";
 import { mergeButlerStatus, mergeMachineStatus } from "../lib/machine";
 import { EDGE_MAX_FONT, EDGE_MIN_FONT, clampEdgeWidth, edgeBringFront, edgePanelClose, fetchCachedSnapshots, fetchClaudeWindows, fetchBoard, fetchButlerStatus, fetchMachineStatus, openButlerReport, runButlerNow, fetchProviderDescriptors, fetchQuotaExtras, focusTerminalTab, getAwayMode, getEdgeSettings, getPreferences, listenEdgePanel, listenEdgePin, listenEdgeSide, listenQuotaExtras, listenSnapshots, setAwayMode, setEdgeFont, setEdgeMode, setEdgeWidth, setSubscriptionExpiry } from "../lib/bridge";
@@ -23,6 +23,8 @@ const MACHINE_POLL_MS = 3_000;
 /** How long the one-line answer of a task button stays on screen. */
 const NOTICE_MS = 6_000;
 export type EdgeTab = "quota" | "tasks";
+/** The task drawer: only its handle shows, half the panel, or the whole panel. */
+export type DrawerState = "closed" | "half" | "full";
 
 /** How the quota block draws: plain text lines, or a bar per window (user 10-14 picked bars). */
 export type QuotaLook = "text" | "bars";
@@ -33,7 +35,7 @@ export const EDGE_LOOK: { quota: QuotaLook; working: WorkingLook; external: Work
 
 interface Props {
   /** Playground: fixed data, always open, no bridge calls. */
-  preview?: { left?: boolean; report: ClaudeWindowsReport; language?: Language; nowSeconds: number; message?: string; dark?: boolean; pinned?: boolean; away?: boolean; quota?: EdgeQuota; quotaLook?: QuotaLook; workingLook?: WorkingLook; externalLook?: WorkingLook; machine?: MachineStatus; machineOpen?: boolean; butler?: ButlerStatus; board?: BoardData; tab?: EdgeTab; boardView?: BoardView; boardPicked?: string[] };
+  preview?: { left?: boolean; report: ClaudeWindowsReport; language?: Language; nowSeconds: number; message?: string; dark?: boolean; pinned?: boolean; away?: boolean; quota?: EdgeQuota; quotaLook?: QuotaLook; workingLook?: WorkingLook; externalLook?: WorkingLook; machine?: MachineStatus; machineOpen?: boolean; butler?: ButlerStatus; board?: BoardData; tab?: EdgeTab; drawer?: DrawerState; boardView?: BoardView; boardPicked?: string[] };
 }
 
 /** Quota block data; the playground and tests pass it in, the desktop build reads it from Rust. */
@@ -288,7 +290,8 @@ export function EdgePanel({ preview }: Props) {
   const [machine, setMachine] = useState<MachineStatus | null>(preview?.machine ?? null);
   const [butler, setButler] = useState<ButlerStatus | null>(preview?.butler ?? null);
   const [board, setBoard] = useState<BoardData | null>(preview?.board ?? null);
-  const [tab, setTab] = useState<EdgeTab>(preview?.tab ?? "quota");
+  const [drawer, setDrawer] = useState<DrawerState>(preview?.drawer ?? (preview?.tab === "tasks" ? "half" : "closed"));
+  const drawerOpen = drawer !== "closed";
   const [notice, setNotice] = useState<BoardNotice | null>(null);
   const [quota, setQuota] = useState<EdgeQuota>(preview?.quota ?? { snapshots: [], extras: null, descriptors: [] });
   const t = copy[language];
@@ -379,13 +382,13 @@ export function EdgePanel({ preview }: Props) {
     return () => { cancelled = true; if (timer !== undefined) window.clearTimeout(timer); };
   }, [open, preview]);
 
-  // Opening the task page runs the collector once so the cards are fresh.
+  // Opening the task drawer runs the collector once so the cards are fresh.
   useEffect(() => {
-    if (preview || !open || tab !== "tasks") return;
+    if (preview || !open || !drawerOpen) return;
     let cancelled = false;
     void fetchBoard(true).then((result) => { if (!cancelled && result.data) setBoard(result.data); }).catch(() => undefined);
     return () => { cancelled = true; };
-  }, [open, preview, tab]);
+  }, [open, preview, drawerOpen]);
 
   useEffect(() => {
     if (!notice) return;
@@ -547,14 +550,7 @@ export function EdgePanel({ preview }: Props) {
       onPointerDownCapture={windowed && !preview ? () => void edgeBringFront().catch(() => undefined) : undefined}>
       <div className="ep-resize" role="separator" aria-orientation="vertical" aria-label={t.edgeResize} title={t.edgeResize}
         onPointerDown={startResize} onPointerMove={moveResize} onPointerUp={endResize} onPointerCancel={endResize} />
-      <nav className="ep-tabs" role="tablist" aria-label={t.tabsLabel}>
-        <button type="button" role="tab" id="ep-tab-quota" aria-selected={tab === "quota"} className={`ep-tab${tab === "quota" ? " is-on" : ""}`} onClick={() => setTab("quota")}>{t.tabQuota}</button>
-        <button type="button" role="tab" id="ep-tab-tasks" aria-selected={tab === "tasks"} className={`ep-tab${tab === "tasks" ? " is-on" : ""}`} onClick={() => setTab("tasks")}>
-          {t.tabTasks}{boardCounts(board)["等你"] > 0 ? <b className="ep-tab-dot" aria-label={String(boardCounts(board)["等你"])}>{boardCounts(board)["等你"]}</b> : null}
-        </button>
-      </nav>
       {notice ? <p className={`ep-message ep-notice${notice.ok ? " is-ok" : ""}`} role="status">{notice.text}</p> : null}
-      {tab === "tasks" ? <BoardTab data={board} language={language} initialView={preview?.boardView} initialPicked={preview?.boardPicked} today={preview ? new Date(preview.nowSeconds * 1000) : undefined} onData={setBoard} onNotice={setNotice} onSent={() => setTab("quota")} /> : <>
         <section className={`ep-away${away ? " is-away" : ""}`} aria-label={t.awayLabel}>
           <div className="ep-away-switch" role="radiogroup" aria-label={t.awayLabel}>
             <button type="button" role="radio" aria-checked={away === false} className={`ep-away-option${away === false ? " is-on" : ""}`} disabled={awayBusy} onClick={() => chooseAway(false)}>{t.awayHome}</button>
@@ -610,7 +606,11 @@ export function EdgePanel({ preview }: Props) {
         </div>
         {preview && !preview.machine ? null : <EdgeMachine status={machine} language={language} initialOpen={preview?.machineOpen} butler={butler} nowSeconds={preview?.nowSeconds} onRunButler={() => { setButler((previous) => (previous ? { ...previous, running: true } : previous)); void runButlerNow().catch(() => undefined); }} onOpenReport={() => { void openButlerReport().catch(() => undefined); }} />}
       {machineLine ? <footer className="ep-footer">{machineLine}</footer> : null}
-      </>}
+      <TaskDock data={board} language={language} hidden={drawerOpen} onOpen={() => setDrawer("half")} />
+      <TaskDrawer state={drawer} left={left} onState={setDrawer}>
+        <BoardTab data={board} language={language} full={drawer === "full"} initialView={preview?.boardView} initialPicked={preview?.boardPicked} today={preview ? new Date(preview.nowSeconds * 1000) : undefined}
+          onData={setBoard} onNotice={setNotice} onSent={() => setDrawer("closed")} onToggleFull={() => setDrawer(drawer === "full" ? "half" : "full")} onClose={() => setDrawer("closed")} />
+      </TaskDrawer>
     </main>
   );
 }
