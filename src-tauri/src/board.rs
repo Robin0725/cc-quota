@@ -9,10 +9,10 @@ use std::time::Duration;
 use tokio::process::Command;
 
 const RUN_BUDGET: Duration = Duration::from_secs(60);
-/// One dispatch button may start a window and write a hand-off note; give it up to 90 s.
+/// The launch button may start several command-desk windows and write a hand-off note; give it up to 90 s.
 const ACTION_BUDGET: Duration = Duration::from_secs(90);
 /// The only sub-commands the sidebar may pass to `派.py`.
-pub const ACTIONS: [&str; 4] = ["开窗办", "派出去", "切过去", "给指挥台"];
+pub const ACTIONS: [&str; 1] = ["启动"];
 
 fn data_path() -> Option<PathBuf> {
     dirs::home_dir().map(|home| home.join(".cache/claude-tools/看板/看板.json"))
@@ -166,7 +166,8 @@ mod tests {
 
     #[test]
     fn only_whitelisted_actions_are_known() {
-        assert!(ACTIONS.contains(&"给指挥台"));
+        assert!(ACTIONS.contains(&"启动"));
+        assert!(!ACTIONS.contains(&"给指挥台"));
         assert!(!ACTIONS.contains(&"收件"));
         assert!(!ACTIONS.contains(&"rm"));
     }

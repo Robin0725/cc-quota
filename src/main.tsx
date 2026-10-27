@@ -21,7 +21,7 @@ if (designerMode) {
   void Promise.all([import("./components/EdgePanel"), import("./lib/bridge"), import("./lib/board")]).then(([{ EdgePanel }, bridge, { mockBoard }]) => {
     const now = new Date(2026, 9, 27, 14, 0, 0);
     const nowSeconds = Math.floor(now.getTime() / 1000);
-    render(<EdgePanel preview={{ report: bridge.mockClaudeWindowsReport(nowSeconds), nowSeconds, board: mockBoard(now), tab: search.get("tab") === "tasks" ? "tasks" : "quota", drawer: (search.get("drawer") as "closed" | "half" | "full" | null) ?? undefined, boardPicked: search.get("pick")?.split(",").filter(Boolean), boardView: (search.get("view") as "project" | "calendar" | "list" | null) ?? undefined, quota: { snapshots: bridge.mockProviderSnapshots(), extras: bridge.mockQuotaExtras(), descriptors: bridge.mockProviderDescriptors() }, machine: bridge.mockMachineStatus(), butler: bridge.mockButlerStatus() }} />);
+    render(<EdgePanel preview={{ report: bridge.mockClaudeWindowsReport(nowSeconds), nowSeconds, board: mockBoard(now), tab: search.get("tab") === "tasks" ? "tasks" : "quota", drawer: (search.get("drawer") as "closed" | "half" | "full" | null) ?? undefined, quota: { snapshots: bridge.mockProviderSnapshots(), extras: bridge.mockQuotaExtras(), descriptors: bridge.mockProviderDescriptors() }, machine: bridge.mockMachineStatus(), butler: bridge.mockButlerStatus() }} />);
   });
 } else if (windowLabel === "edge") {
   document.documentElement.classList.add("edge-window");

@@ -4,7 +4,7 @@ import { AppWindow, Minus, Plus, FolderSimple, PushPin, TerminalWindow, TextAa }
 import { LaunchMenu } from "./LaunchMenu";
 import { EdgeMachine } from "./EdgeMachine";
 import { BoardTab, TaskDock, TaskDrawer, type BoardNotice } from "./BoardTab";
-import { BOARD_POLL_MS, boardCounts, type BoardView } from "../lib/board";
+import { BOARD_POLL_MS } from "../lib/board";
 import { mergeButlerStatus, mergeMachineStatus } from "../lib/machine";
 import { EDGE_MAX_FONT, EDGE_MIN_FONT, clampEdgeWidth, edgeBringFront, edgePanelClose, fetchCachedSnapshots, fetchClaudeWindows, fetchBoard, fetchButlerStatus, fetchMachineStatus, openButlerReport, runButlerNow, fetchProviderDescriptors, fetchQuotaExtras, focusTerminalTab, getAwayMode, getEdgeSettings, getPreferences, listenEdgePanel, listenEdgePin, listenEdgeSide, listenQuotaExtras, listenSnapshots, setAwayMode, setEdgeFont, setEdgeMode, setEdgeWidth, setSubscriptionExpiry } from "../lib/bridge";
 import { clampPercent, isSnapshotDisplayable, quotaTier } from "../lib/format";
@@ -35,7 +35,7 @@ export const EDGE_LOOK: { quota: QuotaLook; working: WorkingLook; external: Work
 
 interface Props {
   /** Playground: fixed data, always open, no bridge calls. */
-  preview?: { left?: boolean; report: ClaudeWindowsReport; language?: Language; nowSeconds: number; message?: string; dark?: boolean; pinned?: boolean; away?: boolean; quota?: EdgeQuota; quotaLook?: QuotaLook; workingLook?: WorkingLook; externalLook?: WorkingLook; machine?: MachineStatus; machineOpen?: boolean; butler?: ButlerStatus; board?: BoardData; tab?: EdgeTab; drawer?: DrawerState; boardView?: BoardView; boardPicked?: string[] };
+  preview?: { left?: boolean; report: ClaudeWindowsReport; language?: Language; nowSeconds: number; message?: string; dark?: boolean; pinned?: boolean; away?: boolean; quota?: EdgeQuota; quotaLook?: QuotaLook; workingLook?: WorkingLook; externalLook?: WorkingLook; machine?: MachineStatus; machineOpen?: boolean; butler?: ButlerStatus; board?: BoardData; tab?: EdgeTab; drawer?: DrawerState; };
 }
 
 /** Quota block data; the playground and tests pass it in, the desktop build reads it from Rust. */
@@ -608,7 +608,7 @@ export function EdgePanel({ preview }: Props) {
       {machineLine ? <footer className="ep-footer">{machineLine}</footer> : null}
       <TaskDock data={board} language={language} hidden={drawerOpen} onOpen={() => setDrawer("half")} />
       <TaskDrawer state={drawer} left={left} onState={setDrawer}>
-        <BoardTab data={board} language={language} full={drawer === "full"} initialView={preview?.boardView} initialPicked={preview?.boardPicked} today={preview ? new Date(preview.nowSeconds * 1000) : undefined}
+        <BoardTab data={board} language={language} full={drawer === "full"} today={preview ? new Date(preview.nowSeconds * 1000) : undefined}
           onData={setBoard} onNotice={setNotice} onSent={() => setDrawer("closed")} onToggleFull={() => setDrawer(drawer === "full" ? "half" : "full")} onClose={() => setDrawer("closed")} />
       </TaskDrawer>
     </main>

@@ -195,35 +195,29 @@ export interface BoardCard {
   标题: string;
   项目: string;
   线: string;
-  类别: string;
+  /** 待办 or 等你 (a decision page card: only to look at). */
   状态: string;
   来源: string;
   日期: string | null;
-  截止: string | null;
-  完成日: string | null;
-  摘要: string;
   路径: string | null;
-  /** false = a decision page card: it cannot be sent to a window (no tick box, no button). */
-  可派?: boolean;
-  /** Set once the card was sent to a window (`派.py`). */
-  已派?: { 时间: string; 到: string; 单: string } | null;
+  /** Set while a command desk is already working on the card. */
+  在办?: { 时间: string; 到: string; 单: string } | null;
 }
 
-/** A live Claude window as the collector lists it (`干活`: working / not, null = unknown). */
-export interface BoardWindowInfo {
+/** A live command-desk window of one project. */
+export interface BoardDesk {
   项目: string;
-  线: string;
   tty: string;
-  干活: boolean | null;
 }
 
 export interface BoardData {
   生成时间: string;
-  类别: string[];
-  状态: string[];
+  /** Display order of the projects. */
   项目: string[];
+  /** Paused projects start unticked. */
+  暂停: string[];
   卡: BoardCard[];
-  窗口?: BoardWindowInfo[];
+  指挥台: BoardDesk[];
   漏读: string[];
 }
 
