@@ -3,9 +3,10 @@ import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import { AppWindow, Minus, Plus, FolderSimple, PushPin, TerminalWindow, TextAa } from "@phosphor-icons/react";
 import { LaunchMenu } from "./LaunchMenu";
 import { EdgeMachine } from "./EdgeMachine";
-import { EdgeBoard } from "./EdgeBoard";
+import { BoardTab, type BoardNotice } from "./BoardTab";
+import { BOARD_POLL_MS, boardCounts, type BoardView } from "../lib/board";
 import { mergeButlerStatus, mergeMachineStatus } from "../lib/machine";
-import { EDGE_MAX_FONT, EDGE_MIN_FONT, clampEdgeWidth, edgeBringFront, edgePanelClose, fetchCachedSnapshots, fetchClaudeWindows, fetchBoard, fetchButlerStatus, fetchMachineStatus, openBoardWindow, openButlerReport, runButlerNow, fetchProviderDescriptors, fetchQuotaExtras, focusTerminalTab, getAwayMode, getEdgeSettings, getPreferences, listenEdgePanel, listenEdgePin, listenEdgeSide, listenQuotaExtras, listenSnapshots, setAwayMode, setEdgeFont, setEdgeMode, setEdgeWidth, setSubscriptionExpiry } from "../lib/bridge";
+import { EDGE_MAX_FONT, EDGE_MIN_FONT, clampEdgeWidth, edgeBringFront, edgePanelClose, fetchCachedSnapshots, fetchClaudeWindows, fetchBoard, fetchButlerStatus, fetchMachineStatus, openButlerReport, runButlerNow, fetchProviderDescriptors, fetchQuotaExtras, focusTerminalTab, getAwayMode, getEdgeSettings, getPreferences, listenEdgePanel, listenEdgePin, listenEdgeSide, listenQuotaExtras, listenSnapshots, setAwayMode, setEdgeFont, setEdgeMode, setEdgeWidth, setSubscriptionExpiry } from "../lib/bridge";
 import { clampPercent, isSnapshotDisplayable, quotaTier } from "../lib/format";
 import { dailyQuota, formatBalance, shownRelays, useMinuteNow, windowCountdown } from "../lib/countdown";
 import { ExpiryPicker, SubscriptionChip } from "./Subscription";
@@ -19,8 +20,9 @@ export const EDGE_SHORTCUT = "⌃⌥⌘T";
 export const AWAY_POLL_MS = 3_000;
 /** Same pace as the orb card while expanded. */
 const MACHINE_POLL_MS = 3_000;
-/** The task row only re-reads the board file (no script run), so it can be slow. */
-const BOARD_ROW_POLL_MS = 30_000;
+/** How long the one-line answer of a task button stays on screen. */
+const NOTICE_MS = 6_000;
+export type EdgeTab = "quota" | "tasks";
 
 /** How the quota block draws: plain text lines, or a bar per window (user 10-14 picked bars). */
 export type QuotaLook = "text" | "bars";
@@ -31,7 +33,7 @@ export const EDGE_LOOK: { quota: QuotaLook; working: WorkingLook; external: Work
 
 interface Props {
   /** Playground: fixed data, always open, no bridge calls. */
-  preview?: { left?: boolean; report: ClaudeWindowsReport; language?: Language; nowSeconds: number; message?: string; dark?: boolean; pinned?: boolean; away?: boolean; quota?: EdgeQuota; quotaLook?: QuotaLook; workingLook?: WorkingLook; externalLook?: WorkingLook; machine?: MachineStatus; machineOpen?: boolean; butler?: ButlerStatus; board?: BoardData };
+  preview?: { left?: boolean; report: ClaudeWindowsReport; language?: Language; nowSeconds: number; message?: string; dark?: boolean; pinned?: boolean; away?: boolean; quota?: EdgeQuota; quotaLook?: QuotaLook; workingLook?: WorkingLook; externalLook?: WorkingLook; machine?: MachineStatus; machineOpen?: boolean; butler?: ButlerStatus; board?: BoardData; tab?: EdgeTab; boardView?: BoardView; boardPicked?: string[] };
 }
 
 /** Quota block data; the playground and tests pass it in, the desktop build reads it from Rust. */
@@ -286,6 +288,8 @@ export function EdgePanel({ preview }: Props) {
   const [machine, setMachine] = useState<MachineStatus | null>(preview?.machine ?? null);
   const [butler, setButler] = useState<ButlerStatus | null>(preview?.butler ?? null);
   const [board, setBoard] = useState<BoardData | null>(preview?.board ?? null);
+  const [tab, setTab] = useState<EdgeTab>(preview?.tab ?? "quota");
+  const [notice, setNotice] = useState<BoardNotice | null>(null);
   const [quota, setQuota] = useState<EdgeQuota>(preview?.quota ?? { snapshots: [], extras: null, descriptors: [] });
   const t = copy[language];
 
@@ -356,7 +360,7 @@ export function EdgePanel({ preview }: Props) {
     return () => { cancelled = true; if (timer !== undefined) window.clearTimeout(timer); };
   }, [open, preview]);
 
-  // Task board counts: only re-reads the JSON; the board window runs the collector.
+  // Task board: re-reads the JSON every minute while the panel is open (red dot on the tab).
   useEffect(() => {
     if (preview || !open) return;
     let cancelled = false;
@@ -366,14 +370,28 @@ export function EdgePanel({ preview }: Props) {
         const result = await fetchBoard(false);
         if (!cancelled && result.data) setBoard(result.data);
       } catch {
-        // Keep the last counts.
+        // Keep the last data.
       } finally {
-        if (!cancelled) timer = window.setTimeout(() => void poll(), BOARD_ROW_POLL_MS);
+        if (!cancelled) timer = window.setTimeout(() => void poll(), BOARD_POLL_MS);
       }
     };
     void poll();
     return () => { cancelled = true; if (timer !== undefined) window.clearTimeout(timer); };
   }, [open, preview]);
+
+  // Opening the task page runs the collector once so the cards are fresh.
+  useEffect(() => {
+    if (preview || !open || tab !== "tasks") return;
+    let cancelled = false;
+    void fetchBoard(true).then((result) => { if (!cancelled && result.data) setBoard(result.data); }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [open, preview, tab]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), NOTICE_MS);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
   // This Mac: same probe as the orb card, polled only while the panel is open.
   useEffect(() => {
@@ -529,62 +547,70 @@ export function EdgePanel({ preview }: Props) {
       onPointerDownCapture={windowed && !preview ? () => void edgeBringFront().catch(() => undefined) : undefined}>
       <div className="ep-resize" role="separator" aria-orientation="vertical" aria-label={t.edgeResize} title={t.edgeResize}
         onPointerDown={startResize} onPointerMove={moveResize} onPointerUp={endResize} onPointerCancel={endResize} />
-      <section className={`ep-away${away ? " is-away" : ""}`} aria-label={t.awayLabel}>
-        <div className="ep-away-switch" role="radiogroup" aria-label={t.awayLabel}>
-          <button type="button" role="radio" aria-checked={away === false} className={`ep-away-option${away === false ? " is-on" : ""}`} disabled={awayBusy} onClick={() => chooseAway(false)}>{t.awayHome}</button>
-          <button type="button" role="radio" aria-checked={away === true} className={`ep-away-option ep-away-option--out${away === true ? " is-on" : ""}`} disabled={awayBusy} onClick={() => chooseAway(true)}>{t.awayOut}</button>
-        </div>
-        {/* At home is the default and needs no note (Kimi review 10-14); away says what it changes. */}
-        {away ? <p className="ep-away-note">{t.awayOutNote}</p> : null}
-      </section>
-      <EdgeQuotaSection quota={quota} language={language} look={quotaLook} onSetExpiry={preview ? undefined : saveExpiry} />
-      <header className="ep-header">
-        <strong className="ep-counts" title={t.edgeHeader(sorted.length, waiting)} aria-label={t.edgeHeader(sorted.length, waiting)}>
-          <span className="ep-count"><TerminalWindow size={14} weight="bold" aria-hidden="true" />{sorted.length}</span>
-          {COUNTED.map((state) => {
-            const count = counts(sorted, state);
-            return count ? <span key={state} className={`ep-count ep-count--${state}`}><i className={`ep-dot ep-dot--${state}`} aria-hidden="true" />{count}</span> : null;
-          })}
-        </strong>
-        <button type="button" className={`ep-pin ep-sort-toggle${sort === "project" ? " is-on" : ""}`} aria-pressed={sort === "project"} aria-label={sort === "project" ? t.sortByProject : t.sortByState} title={sort === "project" ? t.sortByProject : t.sortByState} onClick={chooseSort}>
-          <FolderSimple size={14} weight={sort === "project" ? "fill" : "regular"} aria-hidden="true" />
+      <nav className="ep-tabs" role="tablist" aria-label={t.tabsLabel}>
+        <button type="button" role="tab" id="ep-tab-quota" aria-selected={tab === "quota"} className={`ep-tab${tab === "quota" ? " is-on" : ""}`} onClick={() => setTab("quota")}>{t.tabQuota}</button>
+        <button type="button" role="tab" id="ep-tab-tasks" aria-selected={tab === "tasks"} className={`ep-tab${tab === "tasks" ? " is-on" : ""}`} onClick={() => setTab("tasks")}>
+          {t.tabTasks}{boardCounts(board)["等你"] > 0 ? <b className="ep-tab-dot" aria-label={String(boardCounts(board)["等你"])}>{boardCounts(board)["等你"]}</b> : null}
         </button>
-        <button type="button" className={`ep-pin ep-launch-toggle${launchOpen ? " is-open" : ""}`} aria-expanded={launchOpen} aria-label={t.launchOpen} title={t.launchOpen} onClick={() => setLaunchOpen((value) => !value)}>
-          <Plus size={15} weight="bold" aria-hidden="true" />
-        </button>
-        <button type="button" className={`ep-pin ep-font-toggle${fontOpen ? " is-open" : ""}`} aria-expanded={fontOpen} aria-label={t.edgeFont} title={t.edgeFont} onClick={() => setFontOpen((value) => !value)}>
-          <TextAa size={15} weight="bold" aria-hidden="true" />
-        </button>
-        <button type="button" className={`ep-pin ep-mode ep-mode--${mode}${mode === "slide" ? "" : " is-on"}`} aria-label={modeLabel} title={modeLabel} data-mode={mode} onClick={cycleMode}>
-          {mode === "window" ? <AppWindow size={14} weight="fill" aria-hidden="true" /> : <PushPin size={14} weight={mode === "pin" ? "fill" : "regular"} aria-hidden="true" />}
-        </button>
-      </header>
-      {fontOpen ? (
-        <div className="ep-font" role="group" aria-label={t.edgeFont}>
-          <button type="button" className="ep-pin" aria-label={t.edgeFontSmaller} title={t.edgeFontSmaller} disabled={font <= EDGE_MIN_FONT} onClick={() => changeFont(-10)}>
-            <Minus size={13} weight="bold" aria-hidden="true" />
+      </nav>
+      {notice ? <p className={`ep-message ep-notice${notice.ok ? " is-ok" : ""}`} role="status">{notice.text}</p> : null}
+      {tab === "tasks" ? <BoardTab data={board} language={language} initialView={preview?.boardView} initialPicked={preview?.boardPicked} today={preview ? new Date(preview.nowSeconds * 1000) : undefined} onData={setBoard} onNotice={setNotice} onSent={() => setTab("quota")} /> : <>
+        <section className={`ep-away${away ? " is-away" : ""}`} aria-label={t.awayLabel}>
+          <div className="ep-away-switch" role="radiogroup" aria-label={t.awayLabel}>
+            <button type="button" role="radio" aria-checked={away === false} className={`ep-away-option${away === false ? " is-on" : ""}`} disabled={awayBusy} onClick={() => chooseAway(false)}>{t.awayHome}</button>
+            <button type="button" role="radio" aria-checked={away === true} className={`ep-away-option ep-away-option--out${away === true ? " is-on" : ""}`} disabled={awayBusy} onClick={() => chooseAway(true)}>{t.awayOut}</button>
+          </div>
+          {/* At home is the default and needs no note (Kimi review 10-14); away says what it changes. */}
+          {away ? <p className="ep-away-note">{t.awayOutNote}</p> : null}
+        </section>
+        <EdgeQuotaSection quota={quota} language={language} look={quotaLook} onSetExpiry={preview ? undefined : saveExpiry} />
+        <header className="ep-header">
+          <strong className="ep-counts" title={t.edgeHeader(sorted.length, waiting)} aria-label={t.edgeHeader(sorted.length, waiting)}>
+            <span className="ep-count"><TerminalWindow size={14} weight="bold" aria-hidden="true" />{sorted.length}</span>
+            {COUNTED.map((state) => {
+              const count = counts(sorted, state);
+              return count ? <span key={state} className={`ep-count ep-count--${state}`}><i className={`ep-dot ep-dot--${state}`} aria-hidden="true" />{count}</span> : null;
+            })}
+          </strong>
+          <button type="button" className={`ep-pin ep-sort-toggle${sort === "project" ? " is-on" : ""}`} aria-pressed={sort === "project"} aria-label={sort === "project" ? t.sortByProject : t.sortByState} title={sort === "project" ? t.sortByProject : t.sortByState} onClick={chooseSort}>
+            <FolderSimple size={14} weight={sort === "project" ? "fill" : "regular"} aria-hidden="true" />
           </button>
-          <input type="range" min={EDGE_MIN_FONT} max={EDGE_MAX_FONT} step={10} value={font} aria-label={t.edgeFont}
-            onChange={(event) => changeFont(Number(event.currentTarget.value) - font)} />
-          <button type="button" className="ep-pin" aria-label={t.edgeFontLarger} title={t.edgeFontLarger} disabled={font >= EDGE_MAX_FONT} onClick={() => changeFont(10)}>
-            <Plus size={13} weight="bold" aria-hidden="true" />
+          <button type="button" className={`ep-pin ep-launch-toggle${launchOpen ? " is-open" : ""}`} aria-expanded={launchOpen} aria-label={t.launchOpen} title={t.launchOpen} onClick={() => setLaunchOpen((value) => !value)}>
+            <Plus size={15} weight="bold" aria-hidden="true" />
           </button>
-          <span className="ep-font-value">{font}%</span>
+          <button type="button" className={`ep-pin ep-font-toggle${fontOpen ? " is-open" : ""}`} aria-expanded={fontOpen} aria-label={t.edgeFont} title={t.edgeFont} onClick={() => setFontOpen((value) => !value)}>
+            <TextAa size={15} weight="bold" aria-hidden="true" />
+          </button>
+          <button type="button" className={`ep-pin ep-mode ep-mode--${mode}${mode === "slide" ? "" : " is-on"}`} aria-label={modeLabel} title={modeLabel} data-mode={mode} onClick={cycleMode}>
+            {mode === "window" ? <AppWindow size={14} weight="fill" aria-hidden="true" /> : <PushPin size={14} weight={mode === "pin" ? "fill" : "regular"} aria-hidden="true" />}
+          </button>
+        </header>
+        {fontOpen ? (
+          <div className="ep-font" role="group" aria-label={t.edgeFont}>
+            <button type="button" className="ep-pin" aria-label={t.edgeFontSmaller} title={t.edgeFontSmaller} disabled={font <= EDGE_MIN_FONT} onClick={() => changeFont(-10)}>
+              <Minus size={13} weight="bold" aria-hidden="true" />
+            </button>
+            <input type="range" min={EDGE_MIN_FONT} max={EDGE_MAX_FONT} step={10} value={font} aria-label={t.edgeFont}
+              onChange={(event) => changeFont(Number(event.currentTarget.value) - font)} />
+            <button type="button" className="ep-pin" aria-label={t.edgeFontLarger} title={t.edgeFontLarger} disabled={font >= EDGE_MAX_FONT} onClick={() => changeFont(10)}>
+              <Plus size={13} weight="bold" aria-hidden="true" />
+            </button>
+            <span className="ep-font-value">{font}%</span>
+          </div>
+        ) : null}
+        {launchOpen ? <LaunchMenu language={language} preview={preview ? PREVIEW_LAUNCH : undefined} onDone={(text) => { setLaunchOpen(false); setMessage(text); }} /> : null}
+        {message ? <p className="ep-message" role="status">{message}</p> : null}
+        <div className="ep-rows">
+          {sorted.length === 0 ? <p className="ep-empty">{t.edgeEmpty}</p> : sort === "project" ? groups.map((group) => (
+            <section key={group.project ?? "-other"} className="ep-group" aria-label={group.project ?? t.sortOther}>
+              <h3 className="ep-group-head"><span>{group.project ?? t.sortOther}</span><small>{group.windows.length}</small></h3>
+              {group.windows.map(renderRow)}
+            </section>
+          )) : sorted.map(renderRow)}
         </div>
-      ) : null}
-      {launchOpen ? <LaunchMenu language={language} preview={preview ? PREVIEW_LAUNCH : undefined} onDone={(text) => { setLaunchOpen(false); setMessage(text); }} /> : null}
-      {message ? <p className="ep-message" role="status">{message}</p> : null}
-      <div className="ep-rows">
-        {sorted.length === 0 ? <p className="ep-empty">{t.edgeEmpty}</p> : sort === "project" ? groups.map((group) => (
-          <section key={group.project ?? "-other"} className="ep-group" aria-label={group.project ?? t.sortOther}>
-            <h3 className="ep-group-head"><span>{group.project ?? t.sortOther}</span><small>{group.windows.length}</small></h3>
-            {group.windows.map(renderRow)}
-          </section>
-        )) : sorted.map(renderRow)}
-      </div>
-      {preview && !preview.machine ? null : <EdgeMachine status={machine} language={language} initialOpen={preview?.machineOpen} butler={butler} nowSeconds={preview?.nowSeconds} onRunButler={() => { setButler((previous) => (previous ? { ...previous, running: true } : previous)); void runButlerNow().catch(() => undefined); }} onOpenReport={() => { void openButlerReport().catch(() => undefined); }} />}
-      {preview && !preview.board ? null : <EdgeBoard data={board} language={language} onOpen={() => { void openBoardWindow().catch(() => undefined); }} />}
+        {preview && !preview.machine ? null : <EdgeMachine status={machine} language={language} initialOpen={preview?.machineOpen} butler={butler} nowSeconds={preview?.nowSeconds} onRunButler={() => { setButler((previous) => (previous ? { ...previous, running: true } : previous)); void runButlerNow().catch(() => undefined); }} onOpenReport={() => { void openButlerReport().catch(() => undefined); }} />}
       {machineLine ? <footer className="ep-footer">{machineLine}</footer> : null}
+      </>}
     </main>
   );
 }

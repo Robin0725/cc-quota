@@ -86,10 +86,10 @@ describe("EdgePanel", () => {
 describe("EdgePanel sidebar controls", () => {
   afterEach(cleanup);
 
-  it("shows the away switch at the very top with the matching note, and toggles it", () => {
+  it("shows the away switch at the top (under the page tabs) with the matching note, and toggles it", () => {
     const { container } = render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now, away: false }} />);
     const panel = container.querySelector(".edge-panel")!;
-    const first = [...panel.children].find((child) => !child.classList.contains("ep-resize"));
+    const first = [...panel.children].find((child) => !child.classList.contains("ep-resize") && !child.classList.contains("ep-tabs"));
     expect(first?.className).toContain("ep-away");
     const options = [...container.querySelectorAll(".ep-away-option")];
     expect(options.map((item) => item.textContent)).toEqual(["在家", "外出"]);

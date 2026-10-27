@@ -1,16 +1,18 @@
-//! The task board ("任务看板"): a big window that shows `看板.json`, which a separate script
-//! (`工具间/看板/看板.py`) writes from the existing ledgers. This module only *calls* the script,
-//! *reads* the JSON it leaves behind and opens the files the cards point to; it never edits a card.
+//! The task board ("任务看板"): the sidebar's task tab shows `看板.json`, which a separate script
+//! (`工具间/看板/看板.py`) writes from the existing ledgers. This module *calls* that script, *reads*
+//! the JSON it leaves behind and runs the whitelisted buttons of `派.py`; it never edits a card.
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
-use tauri::{AppHandle, Manager};
 use tokio::process::Command;
 
-pub const BOARD_LABEL: &str = "board";
 const RUN_BUDGET: Duration = Duration::from_secs(60);
+/// One dispatch button may start a window and write a hand-off note; give it up to 90 s.
+const ACTION_BUDGET: Duration = Duration::from_secs(90);
+/// The only sub-commands the sidebar may pass to `派.py`.
+pub const ACTIONS: [&str; 4] = ["开窗办", "派出去", "切过去", "给指挥台"];
 
 fn data_path() -> Option<PathBuf> {
     dirs::home_dir().map(|home| home.join(".cache/claude-tools/看板/看板.json"))
@@ -78,55 +80,66 @@ pub async fn get_board(refresh: bool) -> BoardResult {
     }
 }
 
-/// True only when `candidate` resolves to an existing file inside `root`.
-pub fn is_inside(root: &Path, candidate: &Path) -> bool {
-    match (root.canonicalize(), candidate.canonicalize()) {
-        (Ok(root), Ok(candidate)) => candidate.starts_with(&root) && candidate.is_file(),
-        _ => false,
-    }
+fn dispatch_script_path() -> Option<PathBuf> {
+    dirs::home_dir().map(|home| home.join("Documents/工具间/看板/派.py"))
 }
 
-/// Opens a card's file with the default program, but only inside `~/Documents/`.
-#[tauri::command]
-pub async fn open_board_file(path: String) -> bool {
-    let Some(root) = dirs::home_dir().map(|home| home.join("Documents")) else {
-        return false;
-    };
-    let file = PathBuf::from(&path);
-    if !is_inside(&root, &file) {
-        return false;
-    }
-    Command::new("/usr/bin/open")
-        .arg(&file)
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct BoardActionResult {
+    pub ok: bool,
+    pub msg: String,
+}
+
+fn action_failed(msg: &str) -> BoardActionResult {
+    BoardActionResult { ok: false, msg: msg.to_string() }
+}
+
+/// The last non-empty stdout line that is a JSON object with `ok` (bool) and `msg` (string).
+pub fn parse_action_output(stdout: &str) -> Option<BoardActionResult> {
+    let line = stdout.lines().rev().find(|line| !line.trim().is_empty())?;
+    let value: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    let ok = value.get("ok")?.as_bool()?;
+    let msg = value.get("msg").and_then(|msg| msg.as_str()).unwrap_or("").to_string();
+    Some(BoardActionResult { ok, msg })
+}
+
+/// Runs `python3 派.py <action> <args…>` (no shell, one argv entry per argument), killed after 90 s.
+async fn run_dispatch(script: &Path, action: &str, args: &[String]) -> BoardActionResult {
+    let Ok(child) = Command::new("python3")
+        .arg(script)
+        .arg(action)
+        .args(args)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        .kill_on_drop(true)
         .spawn()
-        .is_ok()
+    else {
+        return action_failed("没能启动派活脚本");
+    };
+    match tokio::time::timeout(ACTION_BUDGET, child.wait_with_output()).await {
+        Ok(Ok(output)) => parse_action_output(&String::from_utf8_lossy(&output.stdout))
+            .unwrap_or_else(|| action_failed("派活脚本没有返回结果")),
+        Ok(Err(_)) => action_failed("派活脚本跑失败了"),
+        Err(_) => action_failed("派活脚本超过 90 秒没回应，已停掉"),
+    }
 }
 
-/// Shows the board window, building it on first use.
+/// Sidebar buttons: only the four whitelisted `派.py` sub-commands, then the collector re-runs so
+/// the next read of the JSON already shows the change.
 #[tauri::command]
-pub async fn open_board_window(app: AppHandle) -> bool {
-    if let Some(window) = app.get_webview_window(BOARD_LABEL) {
-        let _ = window.unminimize();
-        let _ = window.show();
-        return window.set_focus().is_ok();
+pub async fn run_board_action(action: String, args: Vec<String>) -> BoardActionResult {
+    if !ACTIONS.contains(&action.as_str()) {
+        return action_failed("不支持这个操作");
     }
-    tauri::WebviewWindowBuilder::new(
-        &app,
-        BOARD_LABEL,
-        tauri::WebviewUrl::App("index.html".into()),
-    )
-    .title("任务看板")
-    .inner_size(1400.0, 860.0)
-    .min_inner_size(900.0, 560.0)
-    .resizable(true)
-    .decorations(true)
-    .always_on_top(false)
-    .center()
-    .build()
-    .is_ok()
+    let Some(script) = dispatch_script_path().filter(|path| path.is_file()) else {
+        return action_failed("派活脚本还没装");
+    };
+    let result = run_dispatch(&script, &action, &args).await;
+    if let Some(collector) = script_path().filter(|path| path.is_file()) {
+        let _ = run_script(&collector).await;
+    }
+    result
 }
 
 #[cfg(test)]
@@ -142,18 +155,19 @@ mod tests {
     }
 
     #[test]
-    fn file_must_be_inside_root() {
-        let base = std::env::temp_dir().join(format!("board-test-{}", std::process::id()));
-        let inside = base.join("docs");
-        std::fs::create_dir_all(&inside).unwrap();
-        let file = inside.join("a.md");
-        let outside = base.join("o.md");
-        std::fs::write(&file, "x").unwrap();
-        std::fs::write(&outside, "x").unwrap();
-        assert!(is_inside(&inside, &file));
-        assert!(!is_inside(&inside, &outside));
-        assert!(!is_inside(&inside, &inside.join("../o.md")));
-        assert!(!is_inside(&inside, &inside));
-        let _ = std::fs::remove_dir_all(&base);
+    fn action_output_uses_the_last_json_line() {
+        let out = "some log\n{\"ok\": true, \"msg\": \"已派\"}\n\n";
+        assert_eq!(parse_action_output(out), Some(BoardActionResult { ok: true, msg: "已派".into() }));
+        assert_eq!(parse_action_output("{\"ok\": false}").map(|r| (r.ok, r.msg)), Some((false, String::new())));
+        assert!(parse_action_output("not json").is_none());
+        assert!(parse_action_output("").is_none());
+        assert!(parse_action_output("{\"msg\": \"x\"}").is_none());
+    }
+
+    #[test]
+    fn only_whitelisted_actions_are_known() {
+        assert!(ACTIONS.contains(&"给指挥台"));
+        assert!(!ACTIONS.contains(&"收件"));
+        assert!(!ACTIONS.contains(&"rm"));
     }
 }

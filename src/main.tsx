@@ -12,10 +12,17 @@ const windowLabel = (window as unknown as { __TAURI_INTERNALS__?: TauriInternals
 
 if (designerMode) {
   void import("./components/DesignPlayground").then(({ DesignPlayground }) => render(<DesignPlayground />));
-} else if (windowLabel === "board" || window.location.hash === "#board") {
-  // The task board is a normal titled window ("board"); `#board` lets a browser preview it in dev.
-  document.documentElement.classList.add("board-window");
-  void import("./components/BoardWindow").then(({ BoardWindow }) => render(<BoardWindow />));
+} else if (new URLSearchParams(window.location.search).has("edgepreview")) {
+  // Browser preview of the sidebar with fixed data: `?edgepreview&tab=tasks&view=calendar` (screenshots).
+  document.documentElement.classList.add("edge-window");
+  const search = new URLSearchParams(window.location.search);
+  // `&w=220`: browsers refuse very narrow windows, so the panel itself is clamped to that width.
+  if (search.has("w")) document.head.appendChild(Object.assign(document.createElement("style"), { textContent: `.edge-panel { width: ${Number(search.get("w"))}px !important; }` }));
+  void Promise.all([import("./components/EdgePanel"), import("./lib/bridge"), import("./lib/board")]).then(([{ EdgePanel }, bridge, { mockBoard }]) => {
+    const now = new Date(2026, 9, 27, 14, 0, 0);
+    const nowSeconds = Math.floor(now.getTime() / 1000);
+    render(<EdgePanel preview={{ report: bridge.mockClaudeWindowsReport(nowSeconds), nowSeconds, board: mockBoard(now), tab: search.get("tab") === "tasks" ? "tasks" : "quota", boardPicked: search.get("pick")?.split(",").filter(Boolean), boardView: (search.get("view") as "project" | "calendar" | "list" | null) ?? undefined, quota: { snapshots: bridge.mockProviderSnapshots(), extras: bridge.mockQuotaExtras(), descriptors: bridge.mockProviderDescriptors() }, machine: bridge.mockMachineStatus(), butler: bridge.mockButlerStatus() }} />);
+  });
 } else if (windowLabel === "edge") {
   document.documentElement.classList.add("edge-window");
   void import("./components/EdgePanel").then(({ EdgePanel }) => render(<EdgePanel />));

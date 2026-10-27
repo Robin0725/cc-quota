@@ -203,6 +203,18 @@ export interface BoardCard {
   完成日: string | null;
   摘要: string;
   路径: string | null;
+  /** false = a decision page card: it cannot be sent to a window (no tick box, no button). */
+  可派?: boolean;
+  /** Set once the card was sent to a window (`派.py`). */
+  已派?: { 时间: string; 到: string; 单: string } | null;
+}
+
+/** A live Claude window as the collector lists it (`干活`: working / not, null = unknown). */
+export interface BoardWindowInfo {
+  项目: string;
+  线: string;
+  tty: string;
+  干活: boolean | null;
 }
 
 export interface BoardData {
@@ -211,6 +223,7 @@ export interface BoardData {
   状态: string[];
   项目: string[];
   卡: BoardCard[];
+  窗口?: BoardWindowInfo[];
   漏读: string[];
 }
 
@@ -219,4 +232,10 @@ export interface BoardResult {
   data: BoardData | null;
   scriptMissing: boolean;
   runFailed: boolean;
+}
+
+/** `run_board_action` result: the last JSON line `派.py` printed. */
+export interface BoardActionResult {
+  ok: boolean;
+  msg: string;
 }

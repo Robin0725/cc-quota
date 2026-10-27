@@ -1,5 +1,5 @@
 import { mockBoard } from "./board";
-import type { BgJob, BoardResult, ButlerStatus, ClaudeWindow, ClaudeWindowsReport, FocusTabResult, MachineStatus, ProviderDescriptorDto, ProviderId, ProviderSnapshot, QuotaExtras, WidgetPreferences } from "../types";
+import type { BgJob, BoardActionResult, BoardResult, ButlerStatus, ClaudeWindow, ClaudeWindowsReport, FocusTabResult, MachineStatus, ProviderDescriptorDto, ProviderId, ProviderSnapshot, QuotaExtras, WidgetPreferences } from "../types";
 
 const defaultPreferences: WidgetPreferences = { locked: false, alwaysOnTop: true, widgetVisible: false, pinnedProvider: null, autoRotateSeconds: 12, language: "zh-CN" };
 /** The orb's own square (orb + margin). Mutable: the orb has three sizes; see `setOrbBox`. */
@@ -712,14 +712,9 @@ export async function fetchBoard(refresh = false): Promise<BoardResult> {
   return invoke<BoardResult>("get_board", { refresh });
 }
 
-export async function openBoardWindow(): Promise<boolean> {
-  if (!isTauri()) return false;
+/** `派.py` buttons (开窗办 / 派出去 / 切过去 / 给指挥台); Rust runs only that whitelist, no shell. */
+export async function runBoardAction(action: string, args: string[]): Promise<BoardActionResult> {
+  if (!isTauri()) return { ok: true, msg: `（预览）${action}` };
   const { invoke } = await import("@tauri-apps/api/core");
-  return invoke<boolean>("open_board_window");
-}
-
-export async function openBoardFile(path: string): Promise<boolean> {
-  if (!isTauri()) return false;
-  const { invoke } = await import("@tauri-apps/api/core");
-  return invoke<boolean>("open_board_file", { path });
+  return invoke<BoardActionResult>("run_board_action", { action, args });
 }
