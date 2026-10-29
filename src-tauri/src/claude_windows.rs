@@ -860,13 +860,20 @@ pub fn name_from_args(args: &str) -> Option<String> {
         let tail = tail.trim_start();
         let run_end = tail.find(char::is_whitespace).unwrap_or(tail.len());
         let run = &tail[..run_end];
-        // Lazy `\S+?线`: the shortest non-empty prefix of the run followed by 线.
-        let mut chars = run.char_indices();
-        if chars.next().is_none() {
+        // Line names may contain 线 themselves (拉线归位线。): prefer, within 12 chars, the first
+        // 线 that is followed by punctuation or ends the run; otherwise fall back to lazy `\S+?线`.
+        let chars: Vec<(usize, char)> = run.char_indices().collect();
+        if chars.is_empty() {
             continue;
         }
-        if let Some((at, _)) = chars.find(|(_, c)| *c == '线') {
-            return Some(run[..at].to_string());
+        let ends_name = |i: usize| {
+            chars.get(i + 1).map_or(true, |(_, c)| "。，,；;：:！!？?」）)".contains(*c))
+        };
+        let found = (1..chars.len().min(13))
+            .find(|&i| chars[i].1 == '线' && ends_name(i))
+            .or_else(|| (1..chars.len()).find(|&i| chars[i].1 == '线'));
+        if let Some(i) = found {
+            return Some(run[..chars[i].0].to_string());
         }
     }
     for (index, _) in args.match_indices("开工.sh") {
@@ -1538,6 +1545,14 @@ mod tests {
         assert_eq!(
             name_from_args("claude 按规矩开工：线路线").as_deref(),
             Some("线路")
+        );
+        assert_eq!(
+            name_from_args("claude 按规矩开工：拉线归位线。这是 总指挥 窗口派来的单件活").as_deref(),
+            Some("拉线归位")
+        );
+        assert_eq!(
+            name_from_args("claude 按规矩开工：美术线接转交单").as_deref(),
+            Some("美术")
         );
         assert_eq!(
             name_from_args("claude 请 开工 总装 线，然后 tools/开工.sh 夜巡").as_deref(),
