@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
-import { AppWindow, Minus, Plus, FolderSimple, PushPin, TerminalWindow, TextAa } from "@phosphor-icons/react";
+import { AppWindow, Crown, Minus, Plus, FolderSimple, PushPin, TerminalWindow, TextAa } from "@phosphor-icons/react";
 import { LaunchMenu } from "./LaunchMenu";
 import { EdgeMachine } from "./EdgeMachine";
 import { BoardTab, TaskDock, TaskDrawer, type BoardNotice } from "./BoardTab";
@@ -35,7 +35,7 @@ export const EDGE_LOOK: { quota: QuotaLook; working: WorkingLook; external: Work
 
 interface Props {
   /** Playground: fixed data, always open, no bridge calls. */
-  preview?: { left?: boolean; report: ClaudeWindowsReport; language?: Language; nowSeconds: number; message?: string; dark?: boolean; pinned?: boolean; away?: boolean; quota?: EdgeQuota; quotaLook?: QuotaLook; workingLook?: WorkingLook; externalLook?: WorkingLook; machine?: MachineStatus; machineOpen?: boolean; butler?: ButlerStatus; board?: BoardData; tab?: EdgeTab; drawer?: DrawerState; };
+  preview?: { left?: boolean; report: ClaudeWindowsReport; language?: Language; nowSeconds: number; message?: string; dark?: boolean; pinned?: boolean; away?: boolean; quota?: EdgeQuota; quotaLook?: QuotaLook; workingLook?: WorkingLook; externalLook?: WorkingLook; machine?: MachineStatus; machineOpen?: boolean; butler?: ButlerStatus; board?: BoardData; tab?: EdgeTab; drawer?: DrawerState; sort?: WindowsSort; };
 }
 
 /** Quota block data; the playground and tests pass it in, the desktop build reads it from Rust. */
@@ -276,7 +276,7 @@ export function EdgePanel({ preview }: Props) {
   const [font, setFont] = useState(100);
   const [fontOpen, setFontOpen] = useState(false);
   const [launchOpen, setLaunchOpen] = useState(false);
-  const [sort, setSort] = useState<WindowsSort>(readWindowsSort);
+  const [sort, setSort] = useState<WindowsSort>(() => preview?.sort ?? readWindowsSort());
   const chooseSort = () => {
     const next: WindowsSort = sort === "state" ? "project" : "state";
     setSort(next);
@@ -529,11 +529,12 @@ export function EdgePanel({ preview }: Props) {
           const tint = tier > 0 ? DURATION_TIERS[tier - 1] : null;
           const tintStyle = tint ? ({ "--dur-a": `${Math.round(tint.light * 100)}%`, "--dur-a-dark": `${Math.round(tint.dark * 100)}%` } as CSSProperties) : undefined;
           return (
-            <button type="button" key={item.tty} className={`ep-row ep-row--${kind === "bgQuiet" ? "stuck" : kind === "bgGone" ? "gone" : item.state}${tint ? ` ep-row--tier-${tier}` : ""}`} style={tintStyle} title={bgRow && item.lastPrompt ? item.lastPrompt : undefined} onClick={() => activate(item.tty)}>
+            <button type="button" key={item.tty} className={`ep-row ep-row--${kind === "bgQuiet" ? "stuck" : kind === "bgGone" ? "gone" : item.state}${tint ? ` ep-row--tier-${tier}` : ""}${item.lead ? " ep-row--lead" : ""}`} style={tintStyle} title={bgRow && item.lastPrompt ? item.lastPrompt : undefined} onClick={() => activate(item.tty)}>
               {item.state === "working" ? <RowLayer look={workingLook} /> : kind === "external" ? <RowLayer look={externalLook} /> : null}
               <i className={`ep-dot ep-dot--${kind === "bgQuiet" ? "stuck" : kind === "bgGone" ? "gone" : item.state}`} aria-hidden="true" />
               <span className="ep-main">
                 <span className="ep-line">
+                  {item.lead ? <Crown className="ep-lead-mark" size={12} weight="fill" aria-label={t.leadWindow} /> : null}
                   {isCodexWindow(item) ? <span className="ep-agent">Codex</span> : null}
                   <strong>{item.name}</strong>
                   <span className="ep-state">{stateText(item, language)}{minutes ? <b className={isLongRunning(item.state, alert ? bgSilentSince(item) : item.since, nowSeconds) ? "ep-long" : undefined}>{minutes}</b> : null}</span>

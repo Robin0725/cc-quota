@@ -257,7 +257,8 @@ export type WindowGroup = { project: string | null; windows: ClaudeWindow[] };
 
 /**
  * Windows grouped by project, groups in 线表.json order (`projectRank`); windows that match no
- * project go last as one group with `project: null`. Inside a group the normal `sortWindows` order.
+ * project go last as one group with `project: null`. Inside a group the project's 总指挥台
+ * (`lead`) comes first, then the normal `sortWindows` order.
  */
 export function groupByProject(windows: ClaudeWindow[]): WindowGroup[] {
   const groups = new Map<string | null, { rank: number; windows: ClaudeWindow[] }>();
@@ -269,7 +270,10 @@ export function groupByProject(windows: ClaudeWindow[]): WindowGroup[] {
   }
   return [...groups.entries()]
     .sort((a, b) => a[1].rank - b[1].rank || (a[0] ?? "").localeCompare(b[0] ?? "", "zh-CN"))
-    .map(([project, entry]) => ({ project, windows: sortWindows(entry.windows) }));
+    .map(([project, entry]) => {
+      const sorted = sortWindows(entry.windows);
+      return { project, windows: [...sorted.filter((item) => item.lead), ...sorted.filter((item) => !item.lead)] };
+    });
 }
 
 /* ---- Orb size ---- */

@@ -82,6 +82,16 @@ describe("Claude windows", () => {
     expect(readWindowsSort()).toBe("project");
   });
 
+  it("puts each project's 总指挥台 first in its group, whatever its state", () => {
+    const groups = groupByProject([
+      win("a", "needsYou", now, "射箭", { project: "工厂", projectRank: 0 }),
+      win("b", "idle", null, "总指挥", { project: "工厂", projectRank: 0, lead: true }),
+      win("c", "working", now, "总指挥", { project: "工厂", projectRank: 0 }),
+      win("d", "working", now, "总装", { project: "列车", projectRank: 1 }),
+    ]);
+    expect(groups.map((g) => g.windows.map((x) => x.tty))).toEqual([["b", "a", "c"], ["d"]]);
+  });
+
   it("does not mutate the input and is stable by name for ties", () => {
     const input = [win("x", "idle", null, "b"), win("y", "idle", null, "a")];
     expect(sortWindows(input).map((item) => item.name)).toEqual(["a", "b"]);

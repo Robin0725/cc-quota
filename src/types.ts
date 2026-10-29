@@ -115,6 +115,8 @@ export interface ClaudeWindow {
   project?: string | null;
   /** That project's position in 线表.json (group order). */
   projectRank?: number | null;
+  /** The project's own 总指挥台 (not its split or sent-out windows): first in its group, raised. */
+  lead?: boolean;
   pid: number;
   /** Which CLI runs in this terminal; missing means Claude (older builds). */
   agent?: "claude" | "codex";

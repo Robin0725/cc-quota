@@ -145,6 +145,8 @@ pub struct ClaudeWindow {
     pub project: Option<String>,
     /// That project's position in 线表.json, so the front end can order groups the same way.
     pub project_rank: Option<u32>,
+    /// The project's own 总指挥台 (see `is_lead_args`): listed first in its group, drawn raised.
+    pub lead: bool,
 }
 
 /// One background job: a subagent or a long-running shell command.
@@ -881,6 +883,23 @@ pub fn name_from_args(args: &str) -> Option<String> {
     None
 }
 
+/// The line every project's command desk starts on (`看板/派.py 启动`).
+pub const LEAD_LINE: &str = "总指挥";
+
+/// A project's 总指挥台: started on the 总指挥 line, and not one of its split windows
+/// (「…分窗·…」), relay legs (接力（…）) or single jobs it sent out (派来的单件活).
+pub fn is_lead_args(args: &str) -> bool {
+    let split = args.match_indices('「').any(|(at, _)| {
+        let tail = &args[at..];
+        let end = tail.find('」').unwrap_or(tail.len());
+        tail[..end].contains("分窗·")
+    });
+    name_from_args(args).as_deref() == Some(LEAD_LINE)
+        && !split
+        && !args.contains("接力（")
+        && !args.contains("派来的单件活")
+}
+
 /// Last path component of a cwd, e.g. `/Users/robin/Documents/不渡` → `不渡`.
 pub fn name_from_cwd(cwd: &str) -> Option<String> {
     let trimmed = cwd.trim().trim_end_matches('/');
@@ -1034,6 +1053,7 @@ pub fn merge_windows(
                 last_prompt: own.and_then(|file| file.last_prompt.clone()),
                 project,
                 project_rank,
+                lead: is_lead_args(&process.args),
             }
         })
         .collect()
@@ -1481,6 +1501,24 @@ mod tests {
             comm: comm.into(),
             args: args.into(),
         }
+    }
+
+    #[test]
+    fn lead_is_the_command_desk_only() {
+        let desk = "claude 按规矩开工：总指挥线。你是「小游戏工厂」的总指挥台：先读 ~/Documents/工具间/看板/指挥台规矩.md";
+        assert!(is_lead_args(desk));
+        assert!(!is_lead_args(
+            "claude 按规矩开工：总指挥线。你是总窗派来的「总指挥分窗·上架」：只办转交单"
+        ));
+        assert!(!is_lead_args(
+            "claude 按规矩开工：总指挥线。这是派来的单件活，只办转交单"
+        ));
+        assert!(!is_lead_args("claude 按规矩开工：总指挥线。接力（工厂-总指挥-第3棒）"));
+        assert!(!is_lead_args(
+            "claude 按规矩开工：射箭线。你是小游戏工厂·总指挥派来的单件窗口"
+        ));
+        assert!(!is_lead_args("claude 按规矩开工：总装线。"));
+        assert!(!is_lead_args("claude"));
     }
 
     #[test]

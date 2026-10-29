@@ -464,6 +464,7 @@ mod tests {
             last_prompt: Some("secret".into()),
             project: None,
             project_rank: None,
+            lead: false,
         };
         let report = ClaudeWindowsReport {
             windows: vec![window],

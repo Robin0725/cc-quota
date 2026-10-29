@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { EdgePanel } from "./EdgePanel";
-import { mockMachineStatus, mockMachineStatusAlert, mockBackgroundWindows, mockClaudeWindows, mockClaudeWindowsReport, mockProviderDescriptors, mockProviderSnapshots, mockQuotaExtras } from "../lib/bridge";
+import { mockMachineStatus, mockMachineStatusAlert, mockBackgroundWindows, mockClaudeWindows, mockClaudeWindowsReport, mockProjectWindowsReport, mockProviderDescriptors, mockProviderSnapshots, mockQuotaExtras } from "../lib/bridge";
 
 const now = 1_790_000_000;
 
@@ -175,6 +175,15 @@ describe("EdgePanel sidebar controls", () => {
     expect(again.container.querySelectorAll(".ep-group")).toHaveLength(0);
     expect(window.localStorage.getItem("cc-quota:windows-sort")).toBe("state");
     window.localStorage.clear();
+  });
+
+  it("by project, each 总指挥台 heads its group raised with a crown; split windows on that line stay plain", () => {
+    const { container } = render(<EdgePanel preview={{ report: mockProjectWindowsReport(now), nowSeconds: now, sort: "project" }} />);
+    const firsts = [...container.querySelectorAll(".ep-group")].map((group) => group.querySelector(".ep-row"));
+    expect(firsts.map((row) => row?.classList.contains("ep-row--lead"))).toEqual([false, true, true, false]);
+    expect(container.querySelectorAll(".ep-row--lead")).toHaveLength(2);
+    expect(container.querySelectorAll(".ep-row--lead .ep-lead-mark")).toHaveLength(2);
+    expect([...container.querySelectorAll(".ep-group-head span")].map((n) => n.textContent)).toEqual(["僵尸列车", "自走棋", "小游戏工厂", "工具间"]);
   });
 
   it("text size steps by 10% between 80% and 160%", () => {

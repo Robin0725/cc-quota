@@ -416,6 +416,8 @@ const buildMockWindows = (seeds: MockSeed[], now: number, pidBase: number): Clau
   background: seed.background ?? 0,
   external: seed.external ?? null,
   lastPrompt: seed.lastPrompt ?? null,
+  ...(seed.project ? { project: seed.project, projectRank: seed.projectRank ?? null } : {}),
+  ...(seed.lead ? { lead: true } : {}),
   ...(seed.bgHealth ? { bgHealth: seed.bgHealth } : {}),
   ...(seed.jobs ? { jobs: seed.jobs.map((job) => ({ kind: job.kind, since: now - job.ago, lastActive: job.active === null ? null : now - job.active, health: job.health ?? "ok" })) } : {}),
 }));
@@ -446,6 +448,23 @@ export const mockDurationWindows = (now = nowSeconds()): ClaudeWindow[] =>
       external: state === "external" ? "出图" : null,
       lastPrompt: null,
     })));
+
+/** By-project sample (10-29): two projects with a 总指挥台 (one of them also has a split window on that line), two without. */
+const mockProjectSeeds: MockSeed[] = [
+  { tty: "ttys020", name: "射箭", state: "needsYou", ago: 6 * 60, project: "小游戏工厂", projectRank: 5, lastPrompt: "第二关验收截图给我看" },
+  { tty: "ttys021", name: "总指挥", state: "working", ago: 4 * 60, project: "小游戏工厂", projectRank: 5, lead: true, background: 1, lastPrompt: "各项目窗口列表里总指挥台置顶" },
+  { tty: "ttys022", name: "对标站", state: "external", external: "出图", ago: 12 * 60, project: "小游戏工厂", projectRank: 5, background: 1, lastPrompt: "对标站首页四张图" },
+  { tty: "ttys023", name: "总指挥", state: "idle", ago: null, project: "小游戏工厂", projectRank: 5, lastPrompt: "总指挥分窗·上架" },
+  { tty: "ttys024", name: "总装", state: "approval", ago: 50, project: "僵尸列车", projectRank: 3, lastPrompt: "打一版 Windows 包" },
+  { tty: "ttys025", name: "玩法", state: "working", ago: 22 * 60, project: "僵尸列车", projectRank: 3, lastPrompt: "修车按钮旁写废铁抵扣" },
+  { tty: "ttys026", name: "总装", state: "needsYou", ago: 2 * 60, project: "自走棋", projectRank: 4, lastPrompt: "华为继续安装要不要代点" },
+  { tty: "ttys027", name: "总指挥", state: "idle", ago: null, project: "自走棋", projectRank: 4, lead: true },
+  { tty: "ttys028", name: "工具间", state: "working", ago: 9 * 60, project: "工具间", projectRank: 6, lastPrompt: "总指挥台置顶＋醒目样式" },
+];
+export const mockProjectWindowsReport = (now = nowSeconds()): ClaudeWindowsReport => ({
+  windows: buildMockWindows(mockProjectSeeds, now, 3000),
+  machine: { unity: 0, codex: 1 },
+});
 
 export const mockClaudeWindowsReport = (now = nowSeconds()): ClaudeWindowsReport => ({
   windows: [...mockClaudeWindows(now), ...mockBackgroundWindows(now)],
