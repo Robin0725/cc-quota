@@ -515,6 +515,20 @@ pub fn edge_bring_front(app: AppHandle) {
     raise_panel(&app);
 }
 
+/// The sidebar is built non-focusable so it never steals typing. The manual-subscription editor
+/// is the one place that needs a keyboard, so it asks for key focus while it is open and gives it
+/// back on close.
+#[tauri::command]
+pub fn edge_set_typing(app: AppHandle, on: bool) {
+    let Some(window) = app.get_webview_window(EDGE_LABEL) else {
+        return;
+    };
+    let _ = window.set_focusable(on);
+    if on {
+        let _ = window.set_focus();
+    }
+}
+
 /// `orderFrontRegardless` on the panel (no key focus). Callers check the mode.
 pub(crate) fn raise_panel(app: &AppHandle) {
     #[cfg(target_os = "macos")]

@@ -6,13 +6,14 @@ import { EdgeMachine } from "./EdgeMachine";
 import { BoardTab, TaskDock, TaskDrawer, type BoardNotice } from "./BoardTab";
 import { BOARD_POLL_MS } from "../lib/board";
 import { mergeButlerStatus, mergeMachineStatus } from "../lib/machine";
-import { EDGE_MAX_FONT, EDGE_MIN_FONT, clampEdgeWidth, edgeBringFront, edgePanelClose, fetchCachedSnapshots, fetchClaudeWindows, fetchBoard, fetchButlerStatus, fetchMachineStatus, openButlerReport, runButlerNow, fetchProviderDescriptors, fetchQuotaExtras, focusTerminalTab, getAwayMode, getEdgeSettings, getPreferences, listenEdgePanel, listenEdgePin, listenEdgeSide, listenQuotaExtras, listenSnapshots, setAwayMode, setEdgeFont, setEdgeMode, setEdgeWidth, setSubscriptionExpiry } from "../lib/bridge";
+import { EDGE_MAX_FONT, EDGE_MIN_FONT, clampEdgeWidth, edgeBringFront, edgePanelClose, fetchCachedSnapshots, fetchClaudeWindows, fetchBoard, fetchButlerStatus, fetchMachineStatus, openButlerReport, runButlerNow, fetchProviderDescriptors, fetchQuotaExtras, fetchManualSubs, saveManualSub, deleteManualSub, focusTerminalTab, getAwayMode, getEdgeSettings, getPreferences, listenEdgePanel, listenEdgePin, listenEdgeSide, listenQuotaExtras, listenSnapshots, setAwayMode, setEdgeFont, setEdgeMode, setEdgeWidth, setSubscriptionExpiry } from "../lib/bridge";
 import { clampPercent, isSnapshotDisplayable, quotaTier } from "../lib/format";
 import { dailyQuota, formatBalance, shownRelays, useMinuteNow, windowCountdown } from "../lib/countdown";
 import { ExpiryPicker, SubscriptionChip } from "./Subscription";
+import { ManualSubsGroup } from "./ManualSubs";
 import { copy, normalizeLanguage } from "../lib/i18n";
 import { bgGroups, bgRecentText, bgSilentSince, DURATION_TIERS, durationTier, edgeModeOf, focusMessage, formatRunTime, groupByProject, isLongRunning, nextEdgeMode, showsDuration, isCodexWindow, machineJobsText, readWindowsSort, sortWindows, stateText, summaryState, windowKind, WINDOWS_POLL_MS, writeWindowsSort, type WindowsSort } from "../lib/windows";
-import type { BoardData, ButlerStatus, MachineStatus, ClaudeWindow, ClaudeWindowState, ClaudeWindowsReport, Language, ProviderDescriptorDto, ProviderSnapshot, QuotaExtras, UsageWindow } from "../types";
+import type { BoardData, ButlerStatus, MachineStatus, ClaudeWindow, ClaudeWindowState, ClaudeWindowsReport, Language, ProviderDescriptorDto, ProviderSnapshot, ManualSub, QuotaExtras, UsageWindow } from "../types";
 
 /** Matches `edge::SHORTCUT_LABEL` in Rust. */
 export const EDGE_SHORTCUT = "⌃⌥⌘T";
@@ -43,6 +44,10 @@ export interface EdgeQuota {
   snapshots: ProviderSnapshot[];
   extras: QuotaExtras | null;
   descriptors: ProviderDescriptorDto[];
+  /** Hand-entered subscriptions; absent until read. */
+  manual?: ManualSub[] | null;
+  /** Preview only: open the editor of this subscription (empty string = the add form). */
+  openManualEditor?: string;
   now?: Date;
 }
 
@@ -118,7 +123,7 @@ function BarLine({ kind, window, now, language }: { kind: "short" | "weekly"; wi
  * their balance, and each one's subscription expiry (click to set; relay-reported dates are
  * automatic). Countdowns tick every minute; the data itself is the cache of the last round.
  */
-export function EdgeQuotaSection({ quota, language, onSetExpiry, look = EDGE_LOOK.quota }: { quota: EdgeQuota; language: Language; onSetExpiry?: (id: string, expiresAt: string | null) => void; look?: QuotaLook }) {
+export function EdgeQuotaSection({ quota, language, onSetExpiry, onSaveManual, onDeleteManual, look = EDGE_LOOK.quota }: { quota: EdgeQuota; language: Language; onSetExpiry?: (id: string, expiresAt: string | null) => void; onSaveManual?: (item: ManualSub) => void; onDeleteManual?: (id: string) => void; look?: QuotaLook }) {
   const now = useMinuteNow(quota.now);
   const [editing, setEditing] = useState<{ id: string; title: string } | null>(null);
   const order = (id: string) => { const index = quota.descriptors.findIndex((item) => item.id === id); return index === -1 ? quota.descriptors.length : index; };
@@ -128,7 +133,7 @@ export function EdgeQuotaSection({ quota, language, onSetExpiry, look = EDGE_LOO
   const style = (hex: string | undefined) => (hex ? ({ "--provider-accent": hex } as CSSProperties) : undefined);
   const edit = onSetExpiry && quota.extras ? (id: string, title: string) => setEditing({ id, title }) : undefined;
   const name = (snapshot: ProviderSnapshot) => quota.descriptors.find((item) => item.id === snapshot.provider)?.displayName ?? snapshot.displayName;
-  if (officials.length === 0 && relays.length === 0) return null;
+  if (officials.length === 0 && relays.length === 0 && !quota.manual) return null;
   return (
     <section className={`ep-quota ep-quota--${look}`} aria-label={language === "en" ? "Quota" : "额度"}>
       {officials.map((snapshot) => {
@@ -195,6 +200,7 @@ export function EdgeQuotaSection({ quota, language, onSetExpiry, look = EDGE_LOO
         </div>
         );
       })}
+      {quota.manual ? <ManualSubsGroup subs={quota.manual} now={now} language={language} onSave={onSaveManual} onDelete={onDeleteManual} openId={quota.openManualEditor} /> : null}
       {editing && quota.extras && onSetExpiry ? (
         <ExpiryPicker
           title={editing.title}
@@ -303,6 +309,7 @@ export function EdgePanel({ preview }: Props) {
     let cancelled = false;
     void fetchProviderDescriptors().then((descriptors) => { if (!cancelled) setQuota((current) => ({ ...current, descriptors })); }).catch(() => undefined);
     void fetchQuotaExtras().then((extras) => { if (!cancelled) setQuota((current) => ({ ...current, extras })); }).catch(() => undefined);
+    void fetchManualSubs().then((manual) => { if (!cancelled) setQuota((current) => ({ ...current, manual })); }).catch(() => undefined);
     const readSnapshots = () => void fetchCachedSnapshots().then((snapshots) => { if (!cancelled) setQuota((current) => ({ ...current, snapshots })); }).catch(() => undefined);
     readSnapshots();
     const timer = window.setInterval(readSnapshots, 60_000);
@@ -316,6 +323,13 @@ export function EdgePanel({ preview }: Props) {
   const saveExpiry = (id: string, expiresAt: string | null) => {
     if (preview) return;
     void setSubscriptionExpiry(id, expiresAt).then((extras) => setQuota((current) => ({ ...current, extras }))).catch((error: unknown) => setMessage(String(error)));
+  };
+
+  const saveManual = (item: ManualSub) => {
+    void saveManualSub(item).then((manual) => setQuota((current) => ({ ...current, manual }))).catch((error: unknown) => setMessage(String(error)));
+  };
+  const removeManual = (id: string) => {
+    void deleteManualSub(id).then((manual) => setQuota((current) => ({ ...current, manual }))).catch((error: unknown) => setMessage(String(error)));
   };
 
   useEffect(() => {
@@ -560,7 +574,7 @@ export function EdgePanel({ preview }: Props) {
           {/* At home is the default and needs no note (Kimi review 10-14); away says what it changes. */}
           {away ? <p className="ep-away-note">{t.awayOutNote}</p> : null}
         </section>
-        <EdgeQuotaSection quota={quota} language={language} look={quotaLook} onSetExpiry={preview ? undefined : saveExpiry} />
+        <EdgeQuotaSection quota={quota} language={language} look={quotaLook} onSetExpiry={preview ? undefined : saveExpiry} onSaveManual={preview ? undefined : saveManual} onDeleteManual={preview ? undefined : removeManual} />
         <header className="ep-header">
           <strong className="ep-counts" title={t.edgeHeader(sorted.length, waiting)} aria-label={t.edgeHeader(sorted.length, waiting)}>
             <span className="ep-count"><TerminalWindow size={14} weight="bold" aria-hidden="true" />{sorted.length}</span>

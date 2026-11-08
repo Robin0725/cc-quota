@@ -10,6 +10,7 @@ mod launch;
 mod board;
 mod butler;
 mod machine;
+mod manual_subs;
 mod models;
 mod providers;
 mod relay;
@@ -2238,6 +2239,7 @@ pub fn run() {
             let data_dir = app.path().app_config_dir()?;
             let preferences_path = data_dir.join("preferences.json");
             expiry::init(data_dir.join(expiry::FILE_NAME));
+            manual_subs::init(data_dir.join(manual_subs::FILE_NAME));
             let accessibility_recovery_path = data_dir.join(ACCESSIBILITY_RECOVERY_MARKER);
             let legacy_preferences_path = data_dir.parent().map(|parent| {
                 parent
@@ -2347,6 +2349,9 @@ pub fn run() {
             get_cached_snapshots,
             get_quota_extras,
             set_subscription_expiry,
+            manual_subs::list_manual_subscriptions,
+            manual_subs::save_manual_subscription,
+            manual_subs::delete_manual_subscription,
             get_preferences,
             set_preferences,
             set_widget_locked,
@@ -2365,6 +2370,7 @@ pub fn run() {
             hit_test::set_hit_regions,
             edge::edge_panel_close,
             edge::edge_bring_front,
+            edge::edge_set_typing,
             launch::launch_projects,
             launch::launch_window,
             set_edge_font,

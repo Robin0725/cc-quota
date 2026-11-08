@@ -185,6 +185,17 @@ export interface ExpiryInfo {
   source: ExpirySource | null;
 }
 
+/** A hand-entered subscription (`manual-subscriptions.json`). Dates are `YYYY-MM-DD`. */
+export interface ManualSub {
+  id: string;
+  name: string;
+  startDate: string;
+  endDate: string | null;
+  /** Renews on the start day of every month; `endDate` is then ignored. */
+  monthly: boolean;
+  note: string | null;
+}
+
 /** `get_quota_extras`: relays plus the resolved subscription expiry for every source id. */
 export interface QuotaExtras {
   relays: RelaySnapshot[];

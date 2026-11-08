@@ -1,5 +1,5 @@
 import { mockBoard } from "./board";
-import type { BgJob, BoardActionResult, BoardResult, ButlerStatus, ClaudeWindow, ClaudeWindowsReport, FocusTabResult, MachineStatus, ProviderDescriptorDto, ProviderId, ProviderSnapshot, QuotaExtras, WidgetPreferences } from "../types";
+import type { BgJob, BoardActionResult, BoardResult, ButlerStatus, ClaudeWindow, ClaudeWindowsReport, FocusTabResult, MachineStatus, ManualSub, ProviderDescriptorDto, ProviderId, ProviderSnapshot, QuotaExtras, WidgetPreferences } from "../types";
 
 const defaultPreferences: WidgetPreferences = { locked: false, alwaysOnTop: true, widgetVisible: false, pinnedProvider: null, autoRotateSeconds: 12, language: "zh-CN" };
 /** The orb's own square (orb + margin). Mutable: the orb has three sizes; see `setOrbBox`. */
@@ -703,6 +703,48 @@ export async function setSubscriptionExpiry(id: string, expiresAt: string | null
   }
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<QuotaExtras>("set_subscription_expiry", { id, expiresAt });
+}
+
+const dayString = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+const dayOffset = (now: Date, days: number) => dayString(new Date(now.getFullYear(), now.getMonth(), now.getDate() + days));
+
+/** Browser stand-in: one about to expire, one renewing monthly, one already past. */
+export const mockManualSubs = (now = new Date()): ManualSub[] => [
+  { id: "mock-suno", name: "Suno Pro", startDate: dayOffset(now, -27), endDate: dayOffset(now, 2), monthly: false, note: "每月 20 次下载（下载才带商用权）" },
+  { id: "mock-jimeng", name: "即梦会员", startDate: dayOffset(now, -45), endDate: null, monthly: true, note: "续费后同时改视频排队.py" },
+  { id: "mock-old", name: "Midjourney", startDate: dayOffset(now, -64), endDate: dayOffset(now, -4), monthly: false, note: null },
+];
+
+let mockManualStore: ManualSub[] | null = null;
+
+export async function fetchManualSubs(): Promise<ManualSub[]> {
+  if (!isTauri()) return (mockManualStore ??= mockManualSubs());
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<ManualSub[]>("list_manual_subscriptions");
+}
+
+/** Empty `id` adds. Returns the whole refreshed list. */
+export async function saveManualSub(item: ManualSub): Promise<ManualSub[]> {
+  if (!isTauri()) {
+    const list = mockManualStore ??= mockManualSubs();
+    mockManualStore = item.id ? list.map((other) => (other.id === item.id ? item : other)) : [...list, { ...item, id: `mock-${list.length}` }];
+    return mockManualStore;
+  }
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<ManualSub[]>("save_manual_subscription", { item });
+}
+
+export async function deleteManualSub(id: string): Promise<ManualSub[]> {
+  if (!isTauri()) return (mockManualStore = (mockManualStore ?? mockManualSubs()).filter((item) => item.id !== id));
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<ManualSub[]>("delete_manual_subscription", { id });
+}
+
+/** The sidebar can't take keys; the manual-subscription editor borrows key focus while open. */
+export async function setEdgeTyping(on: boolean): Promise<void> {
+  if (!isTauri()) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("edge_set_typing", { on });
 }
 
 /** The last official round from the cache, never triggering a fetch (sidebar countdowns). */
