@@ -12,6 +12,7 @@ import { dailyQuota, formatBalance, shownRelays, useMinuteNow, windowCountdown }
 import { ExpiryPicker, SubscriptionChip } from "./Subscription";
 import { ManualSubsGroup } from "./ManualSubs";
 import { copy, normalizeLanguage } from "../lib/i18n";
+import { readEdgeSectionOpen, writeEdgeSectionOpen } from "../lib/edge-sections";
 import { bgGroups, bgRecentText, bgSilentSince, DURATION_TIERS, durationTier, edgeModeOf, focusMessage, formatRunTime, groupByProject, isLongRunning, nextEdgeMode, showsDuration, isCodexWindow, machineJobsText, readWindowsSort, sortWindows, stateText, summaryState, windowKind, WINDOWS_POLL_MS, writeWindowsSort, type WindowsSort } from "../lib/windows";
 import type { BoardData, ButlerStatus, MachineStatus, ClaudeWindow, ClaudeWindowState, ClaudeWindowsReport, Language, ProviderDescriptorDto, ProviderSnapshot, ManualSub, QuotaExtras, UsageWindow } from "../types";
 
@@ -36,7 +37,7 @@ export const EDGE_LOOK: { quota: QuotaLook; working: WorkingLook; external: Work
 
 interface Props {
   /** Playground: fixed data, always open, no bridge calls. */
-  preview?: { left?: boolean; report: ClaudeWindowsReport; language?: Language; nowSeconds: number; message?: string; dark?: boolean; pinned?: boolean; away?: boolean; quota?: EdgeQuota; quotaLook?: QuotaLook; workingLook?: WorkingLook; externalLook?: WorkingLook; machine?: MachineStatus; machineOpen?: boolean; butler?: ButlerStatus; board?: BoardData; tab?: EdgeTab; drawer?: DrawerState; sort?: WindowsSort; };
+  preview?: { left?: boolean; report: ClaudeWindowsReport; language?: Language; nowSeconds: number; message?: string; dark?: boolean; pinned?: boolean; away?: boolean; quota?: EdgeQuota; quotaOpen?: boolean; subsOpen?: boolean; quotaLook?: QuotaLook; workingLook?: WorkingLook; externalLook?: WorkingLook; machine?: MachineStatus; machineOpen?: boolean; butler?: ButlerStatus; board?: BoardData; tab?: EdgeTab; drawer?: DrawerState; sort?: WindowsSort; };
 }
 
 /** Quota block data; the playground and tests pass it in, the desktop build reads it from Rust. */
@@ -123,9 +124,15 @@ function BarLine({ kind, window, now, language }: { kind: "short" | "weekly"; wi
  * their balance, and each one's subscription expiry (click to set; relay-reported dates are
  * automatic). Countdowns tick every minute; the data itself is the cache of the last round.
  */
-export function EdgeQuotaSection({ quota, language, onSetExpiry, onSaveManual, onDeleteManual, look = EDGE_LOOK.quota }: { quota: EdgeQuota; language: Language; onSetExpiry?: (id: string, expiresAt: string | null) => void; onSaveManual?: (item: ManualSub) => void; onDeleteManual?: (id: string) => void; look?: QuotaLook }) {
+export function EdgeQuotaSection({ quota, language, onSetExpiry, onSaveManual, onDeleteManual, look = EDGE_LOOK.quota, initialOpen, subsOpen }: { quota: EdgeQuota; language: Language; onSetExpiry?: (id: string, expiresAt: string | null) => void; onSaveManual?: (item: ManualSub) => void; onDeleteManual?: (id: string) => void; look?: QuotaLook; initialOpen?: boolean; subsOpen?: boolean }) {
   const now = useMinuteNow(quota.now);
   const [editing, setEditing] = useState<{ id: string; title: string } | null>(null);
+  const [open, setOpen] = useState(() => initialOpen ?? readEdgeSectionOpen("quota"));
+  const toggle = () => {
+    const next = !open;
+    setOpen(next);
+    writeEdgeSectionOpen("quota", next);
+  };
   const order = (id: string) => { const index = quota.descriptors.findIndex((item) => item.id === id); return index === -1 ? quota.descriptors.length : index; };
   const officials = [...quota.snapshots].sort((a, b) => order(a.provider) - order(b.provider));
   const relays = shownRelays(quota.extras?.relays, quota.extras?.expiry, now);
@@ -135,18 +142,38 @@ export function EdgeQuotaSection({ quota, language, onSetExpiry, onSaveManual, o
   const name = (snapshot: ProviderSnapshot) => quota.descriptors.find((item) => item.id === snapshot.provider)?.displayName ?? snapshot.displayName;
   if (officials.length === 0 && relays.length === 0 && !quota.manual) return null;
   return (
-    <section className={`ep-quota ep-quota--${look}`} aria-label={language === "en" ? "Quota" : "额度"}>
+    <section className={`ep-quota ep-quota--${look}${open ? " is-open" : " is-collapsed"}`} aria-label={language === "en" ? "Quota" : "额度"}>
+      <button type="button" className="eq-section-toggle eq-quota-toggle" aria-expanded={open} onClick={toggle}>
+        <span className="eq-caret" aria-hidden="true">{open ? "▾" : "▸"}</span>
+        <strong>{language === "en" ? "Quota" : "额度"}</strong>
+      </button>
       {officials.map((snapshot) => {
         const shown = isSnapshotDisplayable(snapshot, now);
+        const chip = quota.extras ? <SubscriptionChip compact info={quota.extras.expiry[snapshot.provider]} now={now} language={language} onEdit={edit ? () => edit(snapshot.provider, name(snapshot)) : undefined} /> : null;
         const head = (
           <span className="eq-head">
             <i aria-hidden="true" />
             <strong>{name(snapshot)}</strong>
             {snapshot.status === "ok" ? null : <small className="eq-age">{ageText(snapshot.updatedAt, now, language)}</small>}
-            {quota.extras ? <SubscriptionChip compact info={quota.extras.expiry[snapshot.provider]} now={now} language={language} onEdit={edit ? () => edit(snapshot.provider, name(snapshot)) : undefined} /> : null}
+            {chip}
           </span>
         );
         const Line = look === "bars" ? BarLine : WindowLine;
+        if (!open) return (
+          <div className={`eq-row eq-row--collapsed${snapshot.status === "ok" ? "" : " eq-row--stale"}`} key={snapshot.provider} style={style(accent(snapshot.provider))}>
+            <span className="eq-head">
+              <i aria-hidden="true" />
+              <strong>{name(snapshot)}</strong>
+              {snapshot.status === "ok" ? null : <small className="eq-age">{ageText(snapshot.updatedAt, now, language)}</small>}
+            </span>
+            {shown ? (
+              <Line kind={snapshot.weeklyWindow ? "weekly" : "short"} window={snapshot.weeklyWindow ?? snapshot.shortWindow} now={now} language={language} />
+            ) : (
+              <span className="eq-line" title={snapshot.message ?? undefined}><span>{snapshot.status === "signed_out" ? (language === "en" ? "Not signed in" : "官号未登录") : (language === "en" ? "Quota unavailable" : "暂时读不到额度")}</span></span>
+            )}
+            {chip}
+          </div>
+        );
         return (
         <div className={`eq-row${snapshot.status === "ok" ? "" : " eq-row--stale"}`} key={snapshot.provider} style={style(accent(snapshot.provider))}>
           {head}
@@ -164,14 +191,27 @@ export function EdgeQuotaSection({ quota, language, onSetExpiry, onSaveManual, o
       })}
       {relays.map((relay) => {
         const daily = dailyQuota(relay.daily, now, language);
-        return (
-        <div className={`eq-row eq-row--relay${relay.status === "ok" ? "" : " eq-row--stale"}`} key={relay.id} style={style(accent(relay.id.replace(/-relay$/, "")))}>
+        const head = (
           <span className="eq-head">
             <i aria-hidden="true" />
             <strong>{relay.displayName}</strong>
             {relay.status === "ok" ? null : <small className="eq-age">{ageText(relay.updatedAt, now, language)}</small>}
             {quota.extras ? <SubscriptionChip compact info={quota.extras.expiry[relay.id]} now={now} language={language} onEdit={edit ? () => edit(relay.id, relay.displayName) : undefined} /> : null}
           </span>
+        );
+        if (!open) return (
+          <div className={`eq-row eq-row--relay eq-row--collapsed${relay.status === "ok" ? "" : " eq-row--stale"}`} key={relay.id} style={style(accent(relay.id.replace(/-relay$/, "")))}>
+            {head}
+            <span className="eq-relay-summary" title={daily ? `${language === "en" ? "Today" : "今日剩余"} ${daily.amount} / ${daily.limit}${daily.reset ? ` · ${daily.reset}` : ""}` : relay.message ?? undefined}>
+              <em>{daily ? (language === "en" ? "Today" : "今日") : (language === "en" ? "Bal." : "余额")}</em>
+              <b className={`eq-balance${daily?.empty ? " eq-pct--critical" : ""}`}>{daily ? daily.amount : formatBalance(relay.balance)}</b>
+              {daily ? <small>/{daily.limit}</small> : null}
+            </span>
+          </div>
+        );
+        return (
+        <div className={`eq-row eq-row--relay${relay.status === "ok" ? "" : " eq-row--stale"}`} key={relay.id} style={style(accent(relay.id.replace(/-relay$/, "")))}>
+          {head}
           {daily && look !== "text" && relay.daily ? (
             <span className="eq-barline eq-barline--relay" title={`${language === "en" ? "Today" : "今日剩余"} ${daily.amount} / ${daily.limit}${daily.reset ? ` · ${daily.reset}` : ""}`}>
               <em>{language === "en" ? "Today" : "今日"}</em>
@@ -200,7 +240,7 @@ export function EdgeQuotaSection({ quota, language, onSetExpiry, onSaveManual, o
         </div>
         );
       })}
-      {quota.manual ? <ManualSubsGroup subs={quota.manual} now={now} language={language} onSave={onSaveManual} onDelete={onDeleteManual} openId={quota.openManualEditor} /> : null}
+      {quota.manual ? <ManualSubsGroup subs={quota.manual} now={now} language={language} onSave={onSaveManual} onDelete={onDeleteManual} openId={quota.openManualEditor} initialOpen={subsOpen} /> : null}
       {editing && quota.extras && onSetExpiry ? (
         <ExpiryPicker
           title={editing.title}
@@ -574,7 +614,7 @@ export function EdgePanel({ preview }: Props) {
           {/* At home is the default and needs no note (Kimi review 10-14); away says what it changes. */}
           {away ? <p className="ep-away-note">{t.awayOutNote}</p> : null}
         </section>
-        <EdgeQuotaSection quota={quota} language={language} look={quotaLook} onSetExpiry={preview ? undefined : saveExpiry} onSaveManual={preview ? undefined : saveManual} onDeleteManual={preview ? undefined : removeManual} />
+        <EdgeQuotaSection quota={quota} language={language} look={quotaLook} initialOpen={preview?.quotaOpen} subsOpen={preview?.subsOpen} onSetExpiry={preview ? undefined : saveExpiry} onSaveManual={preview ? undefined : saveManual} onDeleteManual={preview ? undefined : removeManual} />
         <header className="ep-header">
           <strong className="ep-counts" title={t.edgeHeader(sorted.length, waiting)} aria-label={t.edgeHeader(sorted.length, waiting)}>
             <span className="ep-count"><TerminalWindow size={14} weight="bold" aria-hidden="true" />{sorted.length}</span>

@@ -1001,8 +1001,34 @@ button.sub-chip--critical:hover { background: #ad2a1a; }
 .bt-foot { flex: 0 0 auto; margin: 0; padding: 0; color: var(--ep-muted); font-size: 11px; font-weight: 600; text-align: center; }
 .bt-missed { margin-right: 6px; color: #cf8120; font-weight: 700; }
 
+/* Collapsed quota keeps only the weekly line; expanded rows use the unchanged rules above. */
+.eq-section-toggle { width: 100%; min-width: 0; min-height: 18px; display: flex; align-items: center; gap: 5px; margin: 0; padding: 0; border: 0; border-radius: 5px; color: var(--ep-muted); background: transparent; font: inherit; text-align: left; cursor: pointer; }
+.eq-section-toggle:hover { color: var(--ep-text); }
+.eq-section-toggle > strong { flex: 0 0 auto; color: var(--ep-text); font-size: 11px; font-weight: 700; line-height: 16px; }
+.eq-caret { flex: 0 0 8px; font-size: 10px; line-height: 16px; }
+.eq-row--collapsed { display: grid; grid-template-columns: minmax(24px, auto) minmax(0, 1fr) auto; align-items: center; column-gap: 6px; }
+.eq-row--collapsed .eq-head { overflow: hidden; }
+.eq-row--collapsed .eq-head strong { overflow: hidden; text-overflow: ellipsis; }
+.eq-row--collapsed .eq-barline { grid-template-columns: 18px minmax(16px, 1fr) 30px 47px; column-gap: 4px; padding-left: 0; }
+.eq-row--collapsed .eq-line { padding-left: 0; }
+.eq-row--collapsed > .sub-chip { margin-left: 0; font-size: 10px; line-height: 15px; color: var(--ep-muted); background: var(--ep-faint); }
+.eq-row--collapsed > .sub-chip--compact { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; padding: 0 5px; }
+.eq-row--collapsed > .sub-chip--unset { background: transparent; box-shadow: none; opacity: 0.6; }
+.eq-row--collapsed > .sub-chip--critical { color: #fff; background: #c6311f; }
+.eq-row--collapsed > .sub-chip-auto { font-size: 9px; background: rgba(255, 255, 255, 0.22); }
+.eq-row--relay.eq-row--collapsed { grid-template-columns: minmax(0, 1fr) auto; }
+.eq-relay-summary { display: flex; align-items: baseline; gap: 4px; color: var(--ep-muted); white-space: nowrap; }
+.eq-relay-summary em { font-size: 10px; font-style: normal; font-weight: 650; }
+.eq-relay-summary small { font-size: 9px; font-variant-numeric: tabular-nums; }
+
 /* Manual subscriptions (hand-typed), under the official / relay rows. */
 .eq-subs { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; padding-top: 6px; border-top: 1px dashed var(--ep-faint); }
+.eq-subs-toggle > strong { margin-right: 2px; }
+.eq-sub-alerts { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 4px; overflow: hidden; }
+.eq-subs-toggle .eq-sub-summary-chip { min-width: 0; overflow: hidden; padding: 0 4px; font-size: 9px; line-height: 14px; text-overflow: ellipsis; }
+.eq-subs-toggle .sub-chip--critical { color: #c6311f; background: rgba(198, 49, 31, 0.11); }
+.eq-sub-count { flex: 0 0 auto; margin-left: auto; color: var(--ep-muted); font-size: 10px; font-weight: 600; white-space: nowrap; }
+.edge-panel--dark .eq-subs-toggle .sub-chip--critical { color: #ff8b78; background: rgba(255, 107, 82, 0.13); }
 .eq-row--sub { margin: 0; padding: 0; border: 0; border-radius: 6px; color: inherit; background: transparent; font: inherit; text-align: left; cursor: pointer; }
 .eq-row--sub:hover { background: var(--ep-faint); }
 .eq-row--sub .eq-head > i { border-radius: 1px; transform: rotate(45deg) scale(0.85); }
