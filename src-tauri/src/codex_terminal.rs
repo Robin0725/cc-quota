@@ -34,10 +34,11 @@ pub(crate) fn screen_state(screen: &str) -> Option<ScreenState> {
     let lines: Vec<&str> = screen.lines().map(str::trim).collect();
     let prompt = lines.iter().rposition(|line| line.starts_with('›'))?;
     let footer = &lines[prompt + 1..];
+    // The shortcut hint can be absent while a warning count remains visible. The composer
+    // and model footer are stable anchors for the current TUI.
     if !footer
         .iter()
         .any(|line| (line.contains("GPT-") || line.contains("gpt-")) && line.contains(" · "))
-        || !footer.iter().any(|line| line.contains("for shortcuts"))
     {
         return None;
     }
@@ -336,6 +337,40 @@ mod tests {
         assert_eq!(screen_state(&screen("• Working (5s • esc to interrupt)\n 1 background terminal running · /ps to view · /stop to close")).unwrap().state, "干活");
         assert_eq!(elapsed_seconds("1h 2m 3s"), Some(3723));
         assert_eq!(elapsed_seconds("-1s"), None);
+    }
+
+    #[test]
+    fn warning_only_footer_still_recognizes_current_busy_and_idle() {
+        let warning = |body: &str| {
+            screen(body).replace(
+                "← for agents · ? for shortcuts",
+                "⚠ 3 warnings · f2 to view",
+            )
+        };
+        assert_eq!(
+            screen_state(&warning("• Working (7s • esc to interrupt)")),
+            Some(ScreenState {
+                state: "干活",
+                elapsed: Some(7),
+                background: 0
+            })
+        );
+        assert_eq!(
+            screen_state(&warning("• 已完成。\nWorked for 1m 19s • 5:42 AM")),
+            Some(ScreenState {
+                state: "空闲",
+                elapsed: None,
+                background: 0
+            })
+        );
+        // Shared tty000 supplied this model/footer/status shape in 13 captured samples.
+        // Response text is omitted from the regression fixture.
+        let captured = "• 已完成。\nWorked for 1m 19s • 5:42 AM\n\n› Ask Codex to do anything\n\nGPT-6.1-Sol high · ~/Documents/cocos-slice-test · 执行永夜挽歌总指挥单 · Main [default]\n⚠ 3 warnings · f2 to view\n";
+        assert_eq!(screen_state(captured).unwrap().state, "空闲");
+        assert!(screen_state(&warning(
+            "Worked for 1m 19s • 5:42 AM\nWould you like to run this command?\n1. Yes\n2. No"
+        ))
+        .is_none());
     }
 
     #[test]

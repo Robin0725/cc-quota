@@ -1598,15 +1598,7 @@ async fn scan_windows() -> Result<ClaudeWindowsReport, String> {
     // identify their originating terminal; a live screen supersedes stale hook state.
     for (tty, reading) in crate::codex_terminal::collect(&processes, now).await {
         if let Some(own) = files.get_mut(&tty) {
-            own.footer_background = reading.background;
-            let hook_waiting = own.state.as_ref().is_some_and(|state| {
-                matches!(map_state(&state.state), STATE_APPROVAL | STATE_NEEDS_YOU)
-            });
-            // A current, visible busy/idle footer wins. Approval overlays hide the footer, so
-            // only then may a session-matched direct hook supply an actionable wait state.
-            if reading.state.state != "未识别" || !hook_waiting {
-                own.state = Some(reading.state);
-            }
+            merge_codex_footer(own, reading);
         }
     }
     let shell_jobs = collect_shell_jobs(&trees, now).await;
@@ -1632,6 +1624,16 @@ async fn scan_windows() -> Result<ClaudeWindowsReport, String> {
         windows,
         machine: machine_jobs(&rows),
     })
+}
+
+/// The caller has already filtered hook files to this direct TUI's open root session and
+/// process fingerprint. A readable current footer wins; a missing footer cannot disprove that
+/// hook. Shared TUI rows have no hook state and therefore remain unknown when capture fails.
+fn merge_codex_footer(own: &mut WindowFiles, reading: crate::codex_terminal::ScreenReading) {
+    own.footer_background = reading.background;
+    if reading.state.state != "未识别" || own.state.is_none() {
+        own.state = Some(reading.state);
+    }
 }
 
 pub fn focus_script(tty: &str) -> String {
@@ -2696,6 +2698,37 @@ mod tests {
         files.get_mut("ttys009").unwrap().footer_background = 1;
         let working = merge(&files, &mut gone, 610);
         assert_eq!((working.state, working.background), (STATE_WORKING, 1));
+    }
+
+    #[test]
+    fn codex_footer_unknown_keeps_verified_direct_hook_but_not_shared_state() {
+        let reading = |state: &str| crate::codex_terminal::ScreenReading {
+            state: StateFile {
+                state: state.into(),
+                time: 300,
+            },
+            background: 0,
+        };
+        for hook in ["干活", "空闲", "等你", "等批准"] {
+            let mut direct = WindowFiles {
+                state: Some(StateFile {
+                    state: hook.into(),
+                    time: 200,
+                }),
+                ..Default::default()
+            };
+            merge_codex_footer(&mut direct, reading("未识别"));
+            assert_eq!(direct.state.as_ref().unwrap().state, hook);
+            merge_codex_footer(&mut direct, reading("干活"));
+            assert_eq!(
+                direct.state.as_ref().unwrap().state,
+                "干活",
+                "readable footer wins"
+            );
+        }
+        let mut shared = WindowFiles::default();
+        merge_codex_footer(&mut shared, reading("未识别"));
+        assert_eq!(shared.state.as_ref().unwrap().state, "未识别");
     }
 
     #[test]
