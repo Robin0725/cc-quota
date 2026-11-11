@@ -1,5 +1,5 @@
 import { mockBoard } from "./board";
-import type { BgJob, BoardActionResult, BoardResult, ButlerStatus, ClaudeWindow, ClaudeWindowsReport, FocusTabResult, MachineStatus, ManualSub, ProviderDescriptorDto, ProviderId, ProviderSnapshot, QuotaExtras, WidgetPreferences } from "../types";
+import type { BgJob, BoardActionResult, BoardResult, ButlerStatus, ClaudeWindow, ClaudeWindowsReport, CodexSessionsReport, FocusTabResult, MachineStatus, ManualSub, ProviderDescriptorDto, ProviderId, ProviderSnapshot, QuotaExtras, WidgetPreferences } from "../types";
 
 const defaultPreferences: WidgetPreferences = { locked: false, alwaysOnTop: true, widgetVisible: false, pinnedProvider: null, autoRotateSeconds: 12, language: "zh-CN" };
 /** The orb's own square (orb + margin). Mutable: the orb has three sizes; see `setOrbBox`. */
@@ -475,6 +475,22 @@ export async function fetchClaudeWindows(): Promise<ClaudeWindowsReport> {
   if (!isTauri()) return mockClaudeWindowsReport();
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<ClaudeWindowsReport>("get_claude_windows");
+}
+
+export const mockCodexSessionsReport = (now = Math.floor(Date.now() / 1000)): CodexSessionsReport => ({
+  status: "ok",
+  updatedAt: now,
+  sessions: [
+    { id: "preview-codex-1", name: "工具间", cwd: "~/Documents/工具间", state: "working", since: now - 9 * 60, lastPrompt: "补齐会话状态", jobs: [{ kind: "子代理", name: "前端", state: "working" }], detailsAvailable: true },
+    { id: "preview-codex-2", name: "总装", cwd: "~/Documents/不渡", state: "needsYou", since: now - 2 * 60, lastPrompt: "验收画面", jobs: [], detailsAvailable: true },
+  ],
+  message: null,
+});
+
+export async function fetchCodexSessions(): Promise<CodexSessionsReport> {
+  if (!isTauri()) return mockCodexSessionsReport();
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<CodexSessionsReport>("get_codex_sessions");
 }
 
 export async function focusTerminalTab(tty: string): Promise<FocusTabResult> {

@@ -1,6 +1,7 @@
 mod away;
 mod claude_windows;
 mod codex_terminal;
+mod codex_sessions;
 mod dock;
 mod edge;
 mod expiry;
@@ -2367,6 +2368,7 @@ pub fn run() {
             butler::run_butler_now,
             butler::open_butler_report,
             claude_windows::get_claude_windows,
+            codex_sessions::get_codex_sessions,
             claude_windows::focus_terminal_tab,
             hit_test::set_hit_regions,
             edge::edge_panel_close,

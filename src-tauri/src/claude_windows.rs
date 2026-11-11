@@ -307,9 +307,23 @@ fn is_claude_program(row: &ProcRow) -> bool {
 /// Non-interactive Codex runs: `exec`/`e` (dispatched jobs, counted as 后台 instead) and the
 /// desktop app's `app-server`/`exec-server`/`mcp-server`.
 fn is_codex_background_mode(args: &str) -> bool {
-    args.split_whitespace().skip(1).any(|token| {
-        matches!(token, "exec" | "e" | "exec-server" | "mcp-server") || token.contains("app-server")
-    })
+    // Stop at the first positional argument: everything following an initial prompt is
+    // prompt text, not CLI syntax. In particular, asking about `codex exec` must not hide
+    // an interactive window. `ps` has already lost argv quoting, so never scan ahead.
+    let mut words = args.split_whitespace().skip(1);
+    while let Some(word) = words.next() {
+        if word == "--" { return false; }
+        if matches!(word, "-m" | "--model" | "-c" | "--config" | "-C" | "--cd"
+            | "-i" | "--image" | "-p" | "--profile" | "-s" | "--sandbox"
+            | "-a" | "--ask-for-approval" | "--enable" | "--disable"
+            | "--add-dir" | "--local-provider") {
+            words.next();
+            continue;
+        }
+        if word.starts_with('-') { continue; }
+        return matches!(word, "exec" | "e" | "app-server" | "exec-server" | "mcp-server");
+    }
+    false
 }
 
 /// True when any ancestor of `row` is a `claude` (a Codex that Claude started is Claude's job).
@@ -1699,6 +1713,11 @@ mod tests {
 
     #[test]
     fn codex_background_modes() {
+        assert!(!is_codex_background_mode("codex -m gpt-6.1-sol 检查app-server状态"));
+        assert!(!is_codex_background_mode("codex -m gpt-6.1-sol 帮我检查 codex exec 用法"));
+        assert!(!is_codex_background_mode("codex --model exec 继续"));
+        assert!(!is_codex_background_mode("codex -- exec"));
+        assert!(is_codex_background_mode("codex --model gpt-6.1-sol exec 任务"));
         assert!(is_codex_background_mode("/x/codex exec hi"));
         assert!(is_codex_background_mode("/x/codex e hi"));
         assert!(is_codex_background_mode(

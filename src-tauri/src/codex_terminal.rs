@@ -41,10 +41,24 @@ pub(crate) fn screen_state(screen: &str) -> Option<ScreenState> {
         return None;
     }
     // Only the footer's short status area immediately above the input can be active.
-    let status = &lines[prompt.saturating_sub(6)..prompt];
+    let status = &lines[prompt.saturating_sub(12)..prompt];
+    // The tip is a footer decoration and may wrap onto several plain lines.
+    // Ignore its whole suffix, while keeping the status immediately before it.
+    let tip = status
+        .iter()
+        .rposition(|line| line.starts_with("└ Tip:"))
+        .filter(|&tip| {
+            !status[tip + 1..].iter().any(|line| {
+                line.starts_with("Worked for ")
+                    || (line.starts_with("• ") && line.contains("esc to interrupt)"))
+            })
+        });
+    let status = match tip {
+        Some(tip) => &status[..tip],
+        None => status,
+    };
     let current = status.iter().rev().find(|line| {
         !line.is_empty()
-            && !line.starts_with("└ Tip:")
             && !(line.as_bytes().first().is_some_and(u8::is_ascii_digit)
                 && line.contains("background terminal")
                 && line.contains("/ps to view"))
@@ -70,7 +84,16 @@ pub(crate) fn screen_state(screen: &str) -> Option<ScreenState> {
         .iter()
         .rposition(|line| line.starts_with('›'));
     let response = &lines[previous_prompt.map_or(0, |i| i + 1)..prompt];
-    let bell = response.iter().any(|line| line.starts_with("🔔"));
+    let worked = response
+        .iter()
+        .rposition(|line| line.starts_with("Worked for "))?;
+    // A bell quoted earlier in this turn is not a pending request. It must be
+    // the final substantive response line, directly before the worked marker.
+    let bell = response[..worked]
+        .iter()
+        .rev()
+        .find(|line| !line.is_empty())
+        .is_some_and(|line| line.starts_with("🔔") || line.starts_with("• 🔔"));
     Some(ScreenState {
         state: if bell { "等你" } else { "空闲" },
         elapsed: None,
@@ -236,7 +259,10 @@ mod tests {
     #[test]
     fn current_busy_footer_and_finished_response() {
         assert_eq!(screen_state(&screen("• Working (10m 53s • esc to interrupt) · 1 background terminal running\n └ Tip: use /hooks")), Some(ScreenState { state: "干活", elapsed: Some(653) }));
+        assert_eq!(screen_state(&screen("• Working (10m 53s • esc to interrupt)\n └ Tip: Keep your prompt short\n and include the relevant files\n when asking for changes")), Some(ScreenState { state: "干活", elapsed: Some(653) }));
+        assert_eq!(screen_state(&screen("└ Tip: an old quoted tip\n› 继续\n• Working (5s • esc to interrupt)")), Some(ScreenState { state: "干活", elapsed: Some(5) }));
         assert_eq!(screen_state(&screen("• 完成。\n\n Worked for 7m 12s • 3:23 AM\n\n 2 background terminals running · /ps to view")), Some(ScreenState { state: "空闲", elapsed: None }));
+        assert_eq!(screen_state(&screen("• 完成。\n Worked for 7m 12s • 3:23 AM\n └ Tip: use /hooks\n and see available commands")), Some(ScreenState { state: "空闲", elapsed: None }));
         assert_eq!(screen_state(&screen("• Working (5s • esc to interrupt)\n 1 background terminal running · /ps to view · /stop to close")).unwrap().state, "干活");
         assert_eq!(elapsed_seconds("1h 2m 3s"), Some(3723));
         assert_eq!(elapsed_seconds("-1s"), None);
@@ -280,6 +306,10 @@ mod tests {
             .state,
             "空闲"
         );
+        assert_eq!(screen_state(&screen("› 开工\n• 请验收\n• 🔔 要你：验收\n Worked for 1m • 3:23 AM")).unwrap().state, "等你");
+        assert_eq!(screen_state(&screen("› 开工\n🔔 要你：验收\n• 这只是上一段输出的引用。\n Worked for 1m • 3:23 AM")).unwrap().state, "空闲");
+        assert_eq!(screen_state(&screen("› 开工\n• Working (2m • esc to interrupt)\n• 我已检查历史记录。\n Worked for 1m • 3:23 AM")).unwrap().state, "空闲");
+        assert!(screen_state("› 开工\n• 🔔 要你：验收\n Worked for 1m • 3:23 AM").is_none());
     }
 
     #[test]
