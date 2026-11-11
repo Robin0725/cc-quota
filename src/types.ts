@@ -147,25 +147,6 @@ export interface ClaudeWindowsReport {
   machine: MachineJobs;
 }
 
-/** Read-only Codex session snapshot. A session can outlive its terminal window. */
-export interface CodexSession {
-  id: string;
-  name: string;
-  cwd: string;
-  state: "working" | "idle" | "needsYou" | "approval" | "unknown";
-  since: number | null;
-  lastPrompt: string | null;
-  jobs: { kind: "子代理" | "执行中命令"; name: string; state: string }[];
-  detailsAvailable: boolean;
-}
-
-export interface CodexSessionsReport {
-  status: "ok" | "unavailable" | "partial";
-  updatedAt: number | null;
-  sessions: CodexSession[];
-  message: string | null;
-}
-
 /** Result codes of `focus_terminal_tab`. */
 export type FocusTabResult = "ok" | "notfound" | "notrunning" | "denied" | "failed";
 

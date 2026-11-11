@@ -3,11 +3,10 @@ import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import { AppWindow, Crown, Minus, Plus, FolderSimple, PushPin, TerminalWindow, TextAa } from "@phosphor-icons/react";
 import { LaunchMenu } from "./LaunchMenu";
 import { EdgeMachine } from "./EdgeMachine";
-import { CodexSessions } from "./CodexSessions";
 import { BoardTab, TaskDock, TaskDrawer, type BoardNotice } from "./BoardTab";
 import { BOARD_POLL_MS } from "../lib/board";
 import { mergeButlerStatus, mergeMachineStatus } from "../lib/machine";
-import { EDGE_MAX_FONT, EDGE_MIN_FONT, clampEdgeWidth, edgeBringFront, edgePanelClose, fetchCachedSnapshots, fetchClaudeWindows, fetchBoard, fetchButlerStatus, fetchMachineStatus, mockCodexSessionsReport, openButlerReport, runButlerNow, fetchProviderDescriptors, fetchQuotaExtras, fetchManualSubs, saveManualSub, deleteManualSub, focusTerminalTab, getAwayMode, getEdgeSettings, getPreferences, listenEdgePanel, listenEdgePin, listenEdgeSide, listenQuotaExtras, listenSnapshots, setAwayMode, setEdgeFont, setEdgeMode, setEdgeWidth, setSubscriptionExpiry } from "../lib/bridge";
+import { EDGE_MAX_FONT, EDGE_MIN_FONT, clampEdgeWidth, edgeBringFront, edgePanelClose, fetchCachedSnapshots, fetchClaudeWindows, fetchBoard, fetchButlerStatus, fetchMachineStatus, openButlerReport, runButlerNow, fetchProviderDescriptors, fetchQuotaExtras, fetchManualSubs, saveManualSub, deleteManualSub, focusTerminalTab, getAwayMode, getEdgeSettings, getPreferences, listenEdgePanel, listenEdgePin, listenEdgeSide, listenQuotaExtras, listenSnapshots, setAwayMode, setEdgeFont, setEdgeMode, setEdgeWidth, setSubscriptionExpiry } from "../lib/bridge";
 import { clampPercent, isSnapshotDisplayable, quotaTier } from "../lib/format";
 import { dailyQuota, formatBalance, shownRelays, useMinuteNow, windowCountdown } from "../lib/countdown";
 import { ExpiryPicker, SubscriptionChip } from "./Subscription";
@@ -15,7 +14,7 @@ import { ManualSubsGroup } from "./ManualSubs";
 import { copy, normalizeLanguage } from "../lib/i18n";
 import { readEdgeSectionOpen, writeEdgeSectionOpen } from "../lib/edge-sections";
 import { bgGroups, bgRecentText, bgSilentSince, DURATION_TIERS, durationTier, edgeModeOf, focusMessage, formatRunTime, groupByProject, isLongRunning, nextEdgeMode, showsDuration, isCodexWindow, machineJobsText, readWindowsSort, sortWindows, stateText, summaryState, windowKind, WINDOWS_POLL_MS, writeWindowsSort, type WindowsSort } from "../lib/windows";
-import type { BoardData, ButlerStatus, MachineStatus, ClaudeWindow, ClaudeWindowState, ClaudeWindowsReport, CodexSessionsReport, Language, ProviderDescriptorDto, ProviderSnapshot, ManualSub, QuotaExtras, UsageWindow } from "../types";
+import type { BoardData, ButlerStatus, MachineStatus, ClaudeWindow, ClaudeWindowState, ClaudeWindowsReport, Language, ProviderDescriptorDto, ProviderSnapshot, ManualSub, QuotaExtras, UsageWindow } from "../types";
 
 /** Matches `edge::SHORTCUT_LABEL` in Rust. */
 export const EDGE_SHORTCUT = "⌃⌥⌘T";
@@ -38,7 +37,7 @@ export const EDGE_LOOK: { quota: QuotaLook; working: WorkingLook; external: Work
 
 interface Props {
   /** Playground: fixed data, always open, no bridge calls. */
-  preview?: { left?: boolean; report: ClaudeWindowsReport; codexSessions?: CodexSessionsReport; language?: Language; nowSeconds: number; message?: string; dark?: boolean; pinned?: boolean; away?: boolean; quota?: EdgeQuota; quotaOpen?: boolean; subsOpen?: boolean; quotaLook?: QuotaLook; workingLook?: WorkingLook; externalLook?: WorkingLook; machine?: MachineStatus; machineOpen?: boolean; butler?: ButlerStatus; board?: BoardData; tab?: EdgeTab; drawer?: DrawerState; sort?: WindowsSort; };
+  preview?: { left?: boolean; report: ClaudeWindowsReport; language?: Language; nowSeconds: number; message?: string; dark?: boolean; pinned?: boolean; away?: boolean; quota?: EdgeQuota; quotaOpen?: boolean; subsOpen?: boolean; quotaLook?: QuotaLook; workingLook?: WorkingLook; externalLook?: WorkingLook; machine?: MachineStatus; machineOpen?: boolean; butler?: ButlerStatus; board?: BoardData; tab?: EdgeTab; drawer?: DrawerState; sort?: WindowsSort; };
 }
 
 /** Quota block data; the playground and tests pass it in, the desktop build reads it from Rust. */
@@ -652,7 +651,6 @@ export function EdgePanel({ preview }: Props) {
         ) : null}
         {launchOpen ? <LaunchMenu language={language} preview={preview ? PREVIEW_LAUNCH : undefined} onDone={(text) => { setLaunchOpen(false); setMessage(text); }} /> : null}
         {message ? <p className="ep-message" role="status">{message}</p> : null}
-        <CodexSessions active={open} language={language} preview={preview ? preview.codexSessions ?? mockCodexSessionsReport(preview.nowSeconds) : undefined} nowSeconds={preview?.nowSeconds} />
         <div className="ep-rows">
           {sorted.length === 0 ? <p className="ep-empty">{t.edgeEmpty}</p> : sort === "project" ? groups.map((group) => (
             <section key={group.project ?? "-other"} className="ep-group" aria-label={group.project ?? t.sortOther}>

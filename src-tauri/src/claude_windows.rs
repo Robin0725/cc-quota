@@ -1195,6 +1195,12 @@ fn valid_agent_id(id: &str) -> bool {
 }
 
 fn read_window_files(dir: &Path, process: &ClaudeProcess, now: i64) -> WindowFiles {
+    // Shared Codex app-server hooks have no proven tty owner. Never attach their
+    // stale prompt/subagent markers (or a previous Claude's files) to this row.
+    // Codex state is supplied by its own visible terminal footer below.
+    if process.agent == AGENT_CODEX {
+        return WindowFiles::default();
+    }
     let tty = &process.tty;
     let state = std::fs::read_to_string(dir.join(format!("{tty}.json")))
         .ok()
@@ -1511,6 +1517,28 @@ pub async fn focus_terminal_tab(tty: String) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_does_not_inherit_claude_tty_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "ccquota-tty-isolation-{}-{}", std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("ttys999.子代理")).unwrap();
+        std::fs::write(dir.join("ttys999.json"), r#"{"状态":"等你","时间":1}"#).unwrap();
+        std::fs::write(dir.join("ttys999.最后一句"), "another window's prompt").unwrap();
+        std::fs::write(dir.join("ttys999.子代理/agent-123"), "").unwrap();
+        let mut process = ClaudeProcess {
+            pid: 999, tty: "ttys999".into(), started: 1,
+            args: "codex".into(), agent: AGENT_CODEX,
+        };
+        assert_eq!(read_window_files(&dir, &process, now_seconds()), WindowFiles::default());
+        process.agent = AGENT_CLAUDE;
+        let claude = read_window_files(&dir, &process, now_seconds());
+        assert_eq!(claude.state.unwrap().state, "等你");
+        assert_eq!(claude.last_prompt.as_deref(), Some("another window's prompt"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     const START_LINE: &str = "Tue Sep 29 15:35:06 2026";
 
