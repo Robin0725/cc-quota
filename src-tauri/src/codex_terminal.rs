@@ -28,6 +28,12 @@ pub(crate) struct ScreenState {
     pub background: u32,
 }
 
+fn has_native_model(line: &str) -> bool {
+    line.split(" · ")
+        .take(2)
+        .any(|part| part.starts_with("GPT-") || part.starts_with("gpt-"))
+}
+
 /// Codex's footer owns the interrupt hint. Quoted output farther up the screen is not status.
 /// A missing/truncated footer, /help overlay, or an unknown layout supplies no evidence.
 pub(crate) fn screen_state(screen: &str) -> Option<ScreenState> {
@@ -36,9 +42,16 @@ pub(crate) fn screen_state(screen: &str) -> Option<ScreenState> {
     let footer = &lines[prompt + 1..];
     // The shortcut hint can be absent while a warning count remains visible. The composer
     // and model footer are stable anchors for the current TUI.
-    if !footer
+    let Some(model) = footer
         .iter()
-        .any(|line| (line.contains("GPT-") || line.contains("gpt-")) && line.contains(" · "))
+        .position(|line| has_native_model(line) && line.contains(" · "))
+    else {
+        return None;
+    };
+    if !footer[..model].iter().all(|line| line.is_empty())
+        || !footer[model + 1..]
+        .iter()
+        .all(|line| line.is_empty() || line.starts_with('←') || line.starts_with('⚠'))
     {
         return None;
     }
@@ -167,6 +180,83 @@ pub(crate) fn parse_screens(output: &str) -> HashMap<String, ScreenState> {
         .collect()
 }
 
+/// Read only the native status line attached to the last visible composer. An ID in the
+/// transcript, a modal overlay, a clipped UUID, or a reused tty is not ownership evidence.
+fn footer_session_id(screen: &str) -> Option<String> {
+    let lines: Vec<&str> = screen.lines().map(str::trim).collect();
+    let composer = lines.iter().rposition(|line| line.starts_with('›'))?;
+    let footer = &lines[composer + 1..];
+    let models: Vec<usize> = footer
+        .iter()
+        .enumerate()
+        .filter_map(|(i, line)| {
+            (has_native_model(line) && line.contains(" · "))
+                .then_some(i)
+        })
+        .collect();
+    let [model] = models.as_slice() else {
+        return None;
+    };
+    if !footer[..*model].iter().all(|line| line.is_empty())
+        || !footer[model + 1..].iter().all(|line| {
+        line.is_empty() || line.starts_with('←') || line.starts_with('⚠')
+    }) {
+        return None;
+    }
+    let ids: Vec<&str> = footer[*model]
+        .split(" · ")
+        .filter_map(|part| part.split_whitespace().next())
+        .filter(|part| full_uuid(part))
+        .collect();
+    let [id] = ids.as_slice() else {
+        return None;
+    };
+    Some((*id).to_ascii_lowercase())
+}
+
+fn full_uuid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                *b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+
+fn parse_session_ids(output: &str) -> HashMap<String, String> {
+    let mut records: HashMap<String, Vec<Option<String>>> = HashMap::new();
+    for record in output.split('\u{1e}') {
+        let Some((tty, screen)) = record.split_once('\u{1f}') else {
+            continue;
+        };
+        let tty = tty.trim().strip_prefix("/dev/").unwrap_or(tty.trim());
+        if valid_tty(tty) {
+            records
+                .entry(tty.into())
+                .or_default()
+                .push(footer_session_id(screen));
+        }
+    }
+    let mut ids: HashMap<String, String> = records
+        .into_iter()
+        .filter_map(|(tty, values)| {
+            let [Some(id)] = values.as_slice() else {
+                return None;
+            };
+            Some((tty, id.clone()))
+        })
+        .collect();
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for id in ids.values() {
+        *counts.entry(id.clone()).or_default() += 1;
+    }
+    ids.retain(|_, id| counts.get(id) == Some(&1));
+    ids
+}
+
 #[derive(Default)]
 pub(crate) struct ScreenTracker {
     entries: HashMap<(u32, i64), StateFile>,
@@ -175,6 +265,8 @@ pub(crate) struct ScreenTracker {
 pub(crate) struct ScreenReading {
     pub state: StateFile,
     pub background: u32,
+    /// Current thread printed by this TUI after its live composer, if visible in full.
+    pub session_id: Option<String>,
 }
 
 impl ScreenTracker {
@@ -227,6 +319,7 @@ impl ScreenTracker {
                     ScreenReading {
                         state: entry.clone(),
                         background: screen.background,
+                        session_id: None,
                     },
                 ))
             })
@@ -247,13 +340,20 @@ pub(crate) async fn collect(
         .await
         .unwrap_or_default();
     let screens = parse_screens(&output);
+    let session_ids = parse_session_ids(&output);
     TRACKER
         .lock()
         .ok()
         .map(|mut tracker| {
-            tracker
+            let mut readings = tracker
                 .get_or_insert_with(ScreenTracker::default)
-                .apply(processes, &screens, now)
+                .apply(processes, &screens, now);
+            for (tty, id) in session_ids {
+                if let Some(reading) = readings.get_mut(&tty) {
+                    reading.session_id = Some(id);
+                }
+            }
+            readings
         })
         .unwrap_or_default()
 }
@@ -371,6 +471,43 @@ mod tests {
             "Worked for 1m 19s • 5:42 AM\nWould you like to run this command?\n1. Yes\n2. No"
         ))
         .is_none());
+    }
+
+    #[test]
+    fn current_native_footer_binds_full_uuid_independent_of_busy_idle() {
+        let first = "01a1cc9c-b9fe-79a1-99f4-f3d45998f700";
+        let second = "01a1cc9d-b9fe-79a1-99f4-f3d45998f701";
+        let native = |id: &str, body: &str| format!(
+            "{body}\n\n› Ask Codex to do anything\n\nGPT-6-Luna high · /private/tmp/codex-full-alignment · {id}    Pursuing goal (7m)\n⚠ 4 warnings · f2 to view\n"
+        );
+        let busy = native(first, "• Working (5s • esc to interrupt)");
+        let idle = native(first, "Worked for 5s • 5:56 AM");
+        let no_state = native(first, "• A footer capture during a state transition");
+        assert_eq!(footer_session_id(&busy).as_deref(), Some(first));
+        assert_eq!(footer_session_id(&idle).as_deref(), Some(first));
+        assert_eq!(footer_session_id(&no_state).as_deref(), Some(first));
+        assert!(screen_state(&no_state).is_none());
+        let id_first = format!("Worked for 5s • 5:56 AM\n\n› Ask Codex to do anything\n\n{first} · GPT-6-Luna high · /tmp/project\n⚠ 4 warnings · f2 to view");
+        assert_eq!(footer_session_id(&id_first).as_deref(), Some(first));
+        assert_eq!(screen_state(&id_first).unwrap().state, "空闲");
+        let prior = format!("/dev/ttys002\x1f{busy}\x1e");
+        let resumed = format!("/dev/ttys002\x1f{}\x1e", native(second, "Worked for 1s • 5:57 AM"));
+        assert_eq!(parse_session_ids(&prior)["ttys002"], first);
+        assert_eq!(parse_session_ids(&resumed)["ttys002"], second);
+    }
+
+    #[test]
+    fn missing_clipped_quoted_or_ambiguous_footer_uuid_has_no_binding() {
+        let id = "01a1cc9c-b9fe-79a1-99f4-f3d45998f700";
+        let valid = format!("Worked for 5s • 5:56 AM\n\n› Ask Codex to do anything\nGPT-6-Luna high · /tmp/project · {id}\n← for agents");
+        assert_eq!(footer_session_id(&valid).as_deref(), Some(id));
+        assert!(footer_session_id(&valid.replace(id, &id[..35])).is_none());
+        assert!(footer_session_id(&format!("GPT-6-Luna high · /tmp/project · {id}\n› Ask Codex to do anything")).is_none());
+        assert!(footer_session_id(&(valid.clone() + "\nWould you like to run this command?\n1. Yes")).is_none());
+        let same_id = format!("/dev/ttys001\x1f{valid}\x1e/dev/ttys002\x1f{valid}\x1e");
+        assert!(parse_session_ids(&same_id).is_empty());
+        let same_tty = format!("/dev/ttys001\x1f{valid}\x1e/dev/ttys001\x1f{valid}\x1e");
+        assert!(parse_session_ids(&same_tty).is_empty());
     }
 
     #[test]

@@ -23,7 +23,7 @@
 use crate::machine::{run_bounded, run_bounded_partial};
 use chrono::{Local, NaiveDateTime, TimeZone};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Mutex;
@@ -1416,6 +1416,174 @@ fn now_seconds() -> i64 {
 
 type ShellKey = (u32, i64);
 static GONE: Mutex<Option<GoneTracker>> = Mutex::new(None);
+
+const CODEX_SNAPSHOT_SCRIPT: &str =
+    "/Users/robin/Documents/工具间/共用管线/Codex窗口/session_snapshot.py";
+
+#[derive(Deserialize)]
+struct CodexSnapshotBatch {
+    schema: u32,
+    sessions: HashMap<String, CodexSnapshot>,
+}
+
+#[derive(Deserialize)]
+struct CodexSnapshot {
+    id: String,
+    rollout: String,
+    state: Option<StateFile>,
+    last_prompt: Option<String>,
+    subagents: Vec<CodexSnapshotSubagent>,
+    jobs: Vec<CodexSnapshotJob>,
+}
+
+#[derive(Deserialize)]
+struct CodexSnapshotSubagent {
+    id: String,
+    since: i64,
+    last_active: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct CodexSnapshotJob {
+    kind: String,
+    since: i64,
+    last_active: Option<i64>,
+    health: String,
+}
+
+fn parse_codex_snapshots(
+    json: &str,
+    requested: &HashSet<String>,
+) -> HashMap<String, CodexSnapshot> {
+    let Ok(batch) = serde_json::from_str::<CodexSnapshotBatch>(json) else {
+        return HashMap::new();
+    };
+    if batch.schema != 1 {
+        return HashMap::new();
+    }
+    batch
+        .sessions
+        .into_iter()
+        .filter(|(key, snapshot)| {
+            requested.contains(key)
+                && snapshot.id == *key
+                && Path::new(&snapshot.rollout).is_absolute()
+                && Path::new(&snapshot.rollout)
+                    .file_name()
+                    .is_some_and(|name| {
+                        let name = name.to_string_lossy();
+                        name.starts_with("rollout-")
+                            && (name.ends_with(&format!("-{key}.jsonl"))
+                                || (name.contains(&format!("-{key}_"))
+                                    && name.ends_with(".jsonl")))
+                    })
+        })
+        .collect()
+}
+
+async fn collect_codex_snapshots(ids: &HashSet<String>) -> HashMap<String, CodexSnapshot> {
+    if ids.is_empty() {
+        return HashMap::new();
+    }
+    let mut ids = ids.iter().map(String::as_str).collect::<Vec<_>>();
+    ids.sort_unstable();
+    let mut args = Vec::with_capacity(ids.len() + 1);
+    args.push(CODEX_SNAPSHOT_SCRIPT);
+    args.extend(ids.iter().copied());
+    let requested = ids.into_iter().map(str::to_owned).collect();
+    // One app-server connection reads every visible shared thread. It may take longer than
+    // the usual 2-second local process probe, but remains bounded and fails closed.
+    let child = Command::new("/usr/bin/python3")
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn();
+    let Ok(child) = child else {
+        return HashMap::new();
+    };
+    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(12), child.wait_with_output()).await
+    else {
+        return HashMap::new();
+    };
+    if !output.status.success() || output.stdout.len() > 2 * 1024 * 1024 {
+        return HashMap::new();
+    }
+    String::from_utf8(output.stdout)
+        .ok()
+        .map(|json| parse_codex_snapshots(&json, &requested))
+        .unwrap_or_default()
+}
+
+fn snapshot_job_kind(kind: &str) -> Option<&'static str> {
+    TAG_ORDER.iter().copied().find(|tag| *tag == kind)
+}
+
+fn apply_codex_snapshot(
+    own: &mut WindowFiles,
+    snapshot: CodexSnapshot,
+    process: &ClaudeProcess,
+    now: i64,
+    footer_state: &str,
+) {
+    if let Some(mut state) = snapshot.state {
+        if matches!(state.state.as_str(), "干活" | "空闲" | "等你" | "等批准")
+            && state.time > 0
+            && state.time <= now + 5
+        {
+            // A resumed session can predate its new TUI. Use the stable process birth,
+            // never this poll's time, or disappearance tracking would be erased each scan.
+            state.time = state.time.max(process.started);
+            if footer_state == "未识别"
+                || matches!(state.state.as_str(), "等你" | "等批准")
+            {
+                own.state = Some(state);
+            }
+        }
+    }
+    own.last_prompt = snapshot.last_prompt.as_deref().and_then(trim_prompt);
+    let mut seen = HashSet::new();
+    let subagent_jobs = snapshot
+        .subagents
+        .into_iter()
+        .filter(|agent| {
+            valid_agent_id(&agent.id)
+                && seen.insert(agent.id.clone())
+                && agent.since > 0
+                && agent.since <= now + 5
+                && agent.last_active.is_none_or(|at| at >= agent.since && at <= now + 5)
+                && now - agent.last_active.unwrap_or(agent.since) < SUBAGENT_MAX_AGE_SECONDS
+        })
+        .map(|agent| BgJob {
+            kind: TAG_SUBAGENT,
+            since: agent.since,
+            last_active: agent.last_active,
+            health: agent.last_active.map_or(HEALTH_OK, |active| {
+                job_health(TAG_SUBAGENT, agent.since, Some(active), now)
+            }),
+        })
+        .collect::<Vec<_>>();
+    own.subagents = subagent_jobs.len() as u32;
+    own.subagent_jobs = subagent_jobs;
+    own.subagent_jobs.extend(snapshot.jobs.into_iter().filter_map(|job| {
+        let kind = snapshot_job_kind(&job.kind)?;
+        let health = match job.health.as_str() {
+            HEALTH_OK => HEALTH_OK,
+            HEALTH_QUIET => HEALTH_QUIET,
+            _ => return None,
+        };
+        (job.since > 0
+            && job.since <= now + 5
+            && job.last_active.is_none_or(|at| at >= job.since && at <= now + 5))
+        .then_some(BgJob {
+            kind,
+            since: job.since,
+            last_active: job.last_active,
+            health,
+        })
+    }));
+}
 /// (shell pid, start) → subtree CPU state.
 static CPU_STATES: Mutex<Option<HashMap<ShellKey, CpuState>>> = Mutex::new(None);
 /// (shell pid, start) → when its subtree's written files were last listed, and that list.
@@ -1594,11 +1762,36 @@ async fn scan_windows() -> Result<ClaudeWindowsReport, String> {
         );
         trees.insert(process.pid, tree_facts(&rows, &children, process.pid, now));
     }
-    // Read each Codex TUI's visible footer by tty. Hooks behind a shared app-server cannot
-    // identify their originating terminal; a live screen supersedes stale hook state.
-    for (tty, reading) in crate::codex_terminal::collect(&processes, now).await {
+    // Only the current native footer can bind a shared TUI to an app-server thread. A missing
+    // or duplicate UUID has no binding this scan, including after /new or /resume.
+    let readings = crate::codex_terminal::collect(&processes, now).await;
+    let shared_ids: HashSet<String> = readings
+        .iter()
+        .filter_map(|(tty, reading)| {
+            let process = processes.iter().find(|process| process.tty == *tty)?;
+            (process.agent == AGENT_CODEX && !direct_codex.contains_key(&process.pid))
+                .then(|| reading.session_id.clone())
+                .flatten()
+        })
+        .collect();
+    let mut snapshots = collect_codex_snapshots(&shared_ids).await;
+    for (tty, reading) in readings {
+        let session_id = reading.session_id.clone();
+        let footer_state = reading.state.state.clone();
         if let Some(own) = files.get_mut(&tty) {
             merge_codex_footer(own, reading);
+            if let Some((process, snapshot)) = processes
+                .iter()
+                .find(|process| process.tty == tty && process.agent == AGENT_CODEX)
+                .filter(|process| !direct_codex.contains_key(&process.pid))
+                .and_then(|process| {
+                    snapshots
+                        .remove(session_id.as_deref()?)
+                        .map(|snapshot| (process, snapshot))
+                })
+            {
+                apply_codex_snapshot(own, snapshot, process, now, &footer_state);
+            }
         }
     }
     let shell_jobs = collect_shell_jobs(&trees, now).await;
@@ -1701,6 +1894,70 @@ pub async fn focus_terminal_tab(tty: String) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_snapshot_requires_requested_id_and_verified_rollout_path() {
+        let id = "01a1cc9c-b9fe-79a1-99f4-f3d45998f700";
+        let other = "01a1cc9d-b9fe-79a1-99f4-f3d45998f701";
+        let requested = HashSet::from([id.to_string()]);
+        let batch = serde_json::json!({
+            "schema": 1,
+            "sessions": {
+                (id): {"id": id, "rollout": format!("/tmp/sessions/rollout-2026-11-12-{id}_{other}.jsonl"),
+                     "state": {"状态": "空闲", "时间": 100}, "last_prompt": null,
+                     "subagents": [], "jobs": []},
+                (other): {"id": other, "rollout": format!("/tmp/sessions/rollout-{other}.jsonl"),
+                        "state": null, "last_prompt": null, "subagents": [], "jobs": []}
+            }
+        });
+        assert_eq!(parse_codex_snapshots(&batch.to_string(), &requested).len(), 1);
+        let mut wrong = batch;
+        wrong["sessions"][id]["id"] = serde_json::json!(other);
+        assert!(parse_codex_snapshots(&wrong.to_string(), &requested).is_empty());
+        wrong["sessions"][id]["id"] = serde_json::json!(id);
+        wrong["sessions"][id]["rollout"] = serde_json::json!("/tmp/sessions/rollout-unrelated.jsonl");
+        assert!(parse_codex_snapshots(&wrong.to_string(), &requested).is_empty());
+        wrong["schema"] = serde_json::json!(2);
+        assert!(parse_codex_snapshots(&wrong.to_string(), &requested).is_empty());
+    }
+
+    #[test]
+    fn shared_snapshot_clamps_resume_time_and_prioritizes_user_waiting() {
+        let id = "01a1cc9c-b9fe-79a1-99f4-f3d45998f700";
+        let make = || CodexSnapshot {
+            id: id.into(),
+            rollout: format!("/tmp/sessions/rollout-{id}.jsonl"),
+            state: Some(StateFile { state: "等你".into(), time: 100 }),
+            last_prompt: Some("请继续检查".into()),
+            subagents: vec![CodexSnapshotSubagent {
+                id: "agent-1".into(), since: 250, last_active: Some(390),
+            }],
+            jobs: vec![CodexSnapshotJob {
+                kind: "命令".into(), since: 250, last_active: Some(260), health: "quiet".into(),
+            }],
+        };
+        let mut process = process(10, "ttys002", 200);
+        process.agent = AGENT_CODEX;
+        let mut own = WindowFiles {
+            state: Some(StateFile { state: "空闲".into(), time: 300 }),
+            ..Default::default()
+        };
+        apply_codex_snapshot(&mut own, make(), &process, 400, "空闲");
+        assert_eq!(own.state.as_ref().unwrap().state, "等你");
+        assert_eq!(own.state.as_ref().unwrap().time, 200);
+        assert_eq!(own.last_prompt.as_deref(), Some("请继续检查"));
+        assert_eq!(own.subagents, 1);
+        assert_eq!(own.subagent_jobs.len(), 2);
+        assert_eq!(own.subagent_jobs[1].health, HEALTH_QUIET);
+        own.state = Some(StateFile { state: "干活".into(), time: 350 });
+        apply_codex_snapshot(&mut own, make(), &process, 401, "干活");
+        assert_eq!(own.state.as_ref().unwrap().state, "等你");
+        // A transient status parse failure is recoverable only while this scan still has UUID.
+        own.state = Some(StateFile { state: "未识别".into(), time: 401 });
+        apply_codex_snapshot(&mut own, make(), &process, 402, "未识别");
+        assert_eq!(own.state.as_ref().unwrap().state, "等你");
+        assert_eq!(own.state.as_ref().unwrap().time, 200);
+    }
 
     #[test]
     fn codex_does_not_inherit_claude_tty_files() {
@@ -2708,6 +2965,7 @@ mod tests {
                 time: 300,
             },
             background: 0,
+            session_id: None,
         };
         for hook in ["干活", "空闲", "等你", "等批准"] {
             let mut direct = WindowFiles {
