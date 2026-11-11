@@ -1052,6 +1052,8 @@ pub fn merge_windows(
                 !waiting_on_user && !jobs.is_empty() && (hook_state == STATE_IDLE || labeled);
             let footer_background =
                 process.agent == AGENT_CODEX && own.is_some_and(|file| file.footer_background > 0);
+            let footer_external =
+                footer_background && !waiting_on_user && hook_state == STATE_IDLE;
             let best_tag = jobs
                 .iter()
                 .map(|job| job.kind)
@@ -1063,7 +1065,10 @@ pub fn merge_windows(
                 &process.tty,
                 process.pid,
                 process.started,
-                background.then_some(best_tag).flatten(),
+                background
+                    .then_some(best_tag)
+                    .flatten()
+                    .or_else(|| footer_external.then_some(TAG_COMMAND)),
                 hook_state == STATE_IDLE,
                 hook_time.unwrap_or(0),
                 now,
@@ -1083,7 +1088,7 @@ pub fn merge_windows(
                     best_tag,
                     Some(health),
                 )
-            } else if footer_background && !waiting_on_user && hook_state == STATE_IDLE {
+            } else if footer_external {
                 // The footer proves a count, but not a job identity, activity or failure.
                 (STATE_EXTERNAL, hook_time, Some(TAG_COMMAND), None)
             } else if let (Some((at, tag)), false) = (gone_at, waiting_on_user) {
@@ -2946,15 +2951,26 @@ mod tests {
         );
         assert!(window.jobs.is_empty());
         files.get_mut("ttys009").unwrap().footer_background = 0;
-        let finished = merge(&files, &mut gone, 500);
+        let finished = merge(&files, &mut gone, 211);
         assert_eq!((finished.state, finished.bg_health), (STATE_IDLE, None));
+        let missing = merge(&files, &mut gone, 391);
+        assert_eq!(
+            (missing.state, missing.external, missing.bg_health),
+            (STATE_EXTERNAL, Some(TAG_COMMAND), Some(HEALTH_GONE))
+        );
+        assert!(missing.jobs.is_empty());
         files.get_mut("ttys009").unwrap().state = Some(StateFile {
             state: "干活".into(),
             time: 600,
         });
-        files.get_mut("ttys009").unwrap().footer_background = 1;
         let working = merge(&files, &mut gone, 610);
-        assert_eq!((working.state, working.background), (STATE_WORKING, 1));
+        assert_eq!((working.state, working.background, working.bg_health), (STATE_WORKING, 0, None));
+        files.get_mut("ttys009").unwrap().state = Some(StateFile {
+            state: "空闲".into(),
+            time: 620,
+        });
+        let answered = merge(&files, &mut gone, 621);
+        assert_eq!((answered.state, answered.bg_health), (STATE_IDLE, None));
     }
 
     #[test]

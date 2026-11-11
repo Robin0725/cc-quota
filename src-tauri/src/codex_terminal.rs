@@ -34,9 +34,77 @@ fn has_native_model(line: &str) -> bool {
         .any(|part| part.starts_with("GPT-") || part.starts_with("gpt-"))
 }
 
+fn working_line(line: &str) -> bool {
+    (line.starts_with("• ") || line.starts_with("◦ "))
+        && line.contains("esc to interrupt)")
+}
+
+/// Approval replaces the composer and status line with a native, full-screen choice panel.
+/// Require its complete terminal-end confirmation sequence; historical text followed by a
+/// composer, a partial draw, or a quoted fragment is not a live approval.
+fn approval_overlay(screen: &str) -> bool {
+    let lines: Vec<&str> = screen.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    let Some(confirm) = lines.last() else {
+        return false;
+    };
+    if *confirm != "Press enter to confirm or esc to cancel" || lines.len() < 8 {
+        return false;
+    }
+    let choices = &lines[lines.len() - 4..lines.len() - 1];
+    let selected = choices.iter().filter(|line| line.starts_with("› ")).count();
+    if selected != 1 {
+        return false;
+    }
+    let plain = choices
+        .iter()
+        .map(|line| line.strip_prefix("› ").unwrap_or(line))
+        .collect::<Vec<_>>();
+    if plain[0] != "1. Yes, proceed (y)"
+        || !plain[1].starts_with("2. Yes, and don't ask again for commands that start with `")
+        || !plain[1].ends_with("` (p)")
+        || plain[2] != "3. No, and tell Codex what to do differently (esc)"
+    {
+        return false;
+    }
+    let before = &lines[..lines.len() - 4];
+    let Some(heading) = before
+        .iter()
+        .rposition(|line| *line == "Would you like to run the following command?")
+    else {
+        return false;
+    };
+    let Some(running) = before[..heading].last().and_then(|line| {
+        line.strip_prefix("• Running ")
+            .or_else(|| line.strip_prefix("◦ Running "))
+    }) else {
+        return false;
+    };
+    let panel = &before[heading + 1..];
+    if panel.len() < 3 || panel.len() > 16 || panel[0] != "Environment: local" {
+        return false;
+    }
+    let Some(reason) = panel.iter().position(|line| line.starts_with("Reason: ")) else {
+        return false;
+    };
+    let Some(command) = panel.iter().rposition(|line| line.starts_with("$ ")) else {
+        return false;
+    };
+    reason > 0
+        && command > reason
+        && panel[reason].len() > "Reason: ".len()
+        && panel[command].strip_prefix("$ ") == Some(running)
+}
+
 /// Codex's footer owns the interrupt hint. Quoted output farther up the screen is not status.
 /// A missing/truncated footer, /help overlay, or an unknown layout supplies no evidence.
 pub(crate) fn screen_state(screen: &str) -> Option<ScreenState> {
+    if approval_overlay(screen) {
+        return Some(ScreenState {
+            state: "等批准",
+            elapsed: None,
+            background: 0,
+        });
+    }
     let lines: Vec<&str> = screen.lines().map(str::trim).collect();
     let prompt = lines.iter().rposition(|line| line.starts_with('›'))?;
     let footer = &lines[prompt + 1..];
@@ -65,7 +133,7 @@ pub(crate) fn screen_state(screen: &str) -> Option<ScreenState> {
         .filter(|&tip| {
             !status[tip + 1..].iter().any(|line| {
                 line.starts_with("Worked for ")
-                    || (line.starts_with("• ") && line.contains("esc to interrupt)"))
+                    || working_line(line)
             })
         });
     let status = match tip {
@@ -79,8 +147,7 @@ pub(crate) fn screen_state(screen: &str) -> Option<ScreenState> {
                 && line.contains("background terminal")
                 && line.contains("/ps to view"))
     });
-    if let Some(line) =
-        current.filter(|line| line.starts_with("• ") && line.contains("esc to interrupt)"))
+    if let Some(line) = current.filter(|line| working_line(line))
     {
         let elapsed = line
             .split_once(" (")
@@ -120,8 +187,7 @@ pub(crate) fn screen_state(screen: &str) -> Option<ScreenState> {
 
 fn footer_background_count(status: &[&str]) -> u32 {
     let Some(main) = status.iter().rposition(|line| {
-        line.starts_with("Worked for ")
-            || (line.starts_with("• ") && line.contains("esc to interrupt)"))
+        line.starts_with("Worked for ") || working_line(line)
     }) else {
         return 0;
     };
@@ -437,6 +503,39 @@ mod tests {
         assert_eq!(screen_state(&screen("• Working (5s • esc to interrupt)\n 1 background terminal running · /ps to view · /stop to close")).unwrap().state, "干活");
         assert_eq!(elapsed_seconds("1h 2m 3s"), Some(3723));
         assert_eq!(elapsed_seconds("-1s"), None);
+    }
+
+    #[test]
+    fn native_hollow_working_bullet_keeps_busy_and_background_count() {
+        let text = screen("◦ Working (2m 7s • esc to interrupt) · 1 background terminal running · /ps to view\n└ Tip: try /statusline");
+        assert_eq!(
+            screen_state(&text),
+            Some(ScreenState { state: "干活", elapsed: Some(127), background: 1 })
+        );
+        assert!(screen_state("◦ Working (2m 7s • esc to interrupt)").is_none());
+    }
+
+    #[test]
+    fn complete_native_approval_panel_is_current_tty_only() {
+        let panel = "• Running /usr/bin/true\n\n  Would you like to run the following command?\n\n  Environment: local\n  Reason: 请确认这条无副作用的命令\n\n  $ /usr/bin/true\n\n› 1. Yes, proceed (y)\n  2. Yes, and don't ask again for commands that start with `/usr/bin/true` (p)\n  3. No, and tell Codex what to do differently (esc)\n\nPress enter to confirm or esc to cancel\n";
+        assert_eq!(
+            screen_state(panel),
+            Some(ScreenState { state: "等批准", elapsed: None, background: 0 })
+        );
+        assert!(footer_session_id(panel).is_none());
+        let capture = format!("/dev/ttys009\x1f{panel}\x1e");
+        assert!(parse_session_ids(&capture).is_empty());
+        let mut tracker = ScreenTracker::default();
+        let readings = tracker.apply(&[process(9, "ttys009", 100)], &parse_screens(&capture), 200);
+        assert_eq!(readings["ttys009"].state.state, "等批准");
+        assert!(readings["ttys009"].session_id.is_none());
+        assert!(screen_state(&panel.replace("  2. Yes,", "› 2. Yes,")).is_none());
+        assert!(screen_state(&panel.replace("3. No, and tell Codex what to do differently (esc)", "3. No")).is_none());
+        assert!(screen_state(&panel.replace("Press enter to confirm or esc to cancel", "Press enter to confirm")).is_none());
+        assert!(screen_state(&(panel.to_owned() + "\n› Ask Codex to do anything\nGPT-6 high · /tmp/project")).is_none());
+        assert!(screen_state(&(panel.to_owned() + "\n• Quoted history after the panel")).is_none());
+        let second_selected = panel.replace("› 1. Yes,", "  1. Yes,").replace("  2. Yes,", "› 2. Yes,");
+        assert_eq!(screen_state(&second_selected).unwrap().state, "等批准");
     }
 
     #[test]
