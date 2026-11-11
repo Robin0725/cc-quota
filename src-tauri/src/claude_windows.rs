@@ -202,6 +202,11 @@ pub struct WindowFiles {
     pub last_prompt: Option<String>,
     /// Count read from this Codex TUI's visible footer; it is not a health-checked job.
     pub footer_background: u32,
+    /// A complete Codex footer (and, for shared TUI, complete thread inventory) proved the
+    /// background count this scan. False cannot prove that earlier work disappeared.
+    pub background_observed: bool,
+    /// Last event from a verified hook or thread snapshot, separate from a footer redraw.
+    pub main_event_time: Option<i64>,
 }
 
 pub fn map_state(value: &str) -> &'static str {
@@ -818,6 +823,8 @@ struct GoneRecord {
     last_external: Option<(i64, &'static str)>,
     /// The moment the jobs were last seen and the tag, once they vanished unanswered.
     gone: Option<(i64, &'static str)>,
+    /// At least one poll could not tell whether background work still existed.
+    suspended: bool,
 }
 
 /// Detects "后台断了": the window waited on background jobs, they vanished, and nothing woke the
@@ -850,6 +857,7 @@ impl GoneTracker {
                 started,
                 last_external: None,
                 gone: None,
+                suspended: false,
             });
         if record.pid != pid || record.started != started {
             *record = GoneRecord {
@@ -857,7 +865,21 @@ impl GoneTracker {
                 started,
                 last_external: None,
                 gone: None,
+                suspended: false,
             };
+        }
+        if record.suspended {
+            if let Some((seen, tag)) = record.gone.take().or(record.last_external) {
+                if hook_time > seen {
+                    // A verified main-window event during the gap answered the old work.
+                    record.last_external = None;
+                } else {
+                    // A redraw is not a new event. Start the disappearance window at the
+                    // first complete observation after the gap.
+                    record.last_external = Some((now, tag));
+                }
+            }
+            record.suspended = false;
         }
         if let Some(tag) = external {
             record.last_external = Some((now, tag));
@@ -875,6 +897,34 @@ impl GoneTracker {
             return None;
         }
         (now - at >= BG_GONE_AFTER_SECONDS).then_some((at, tag))
+    }
+
+    /// Keep the fact that this process previously had background work, but discard a pending
+    /// disappearance timer while Codex's screen or thread inventory is incomplete.
+    pub fn suspend(&mut self, tty: &str, pid: u32, started: i64) {
+        let record = self
+            .records
+            .entry(tty.to_string())
+            .or_insert_with(|| GoneRecord {
+                pid,
+                started,
+                last_external: None,
+                gone: None,
+                suspended: false,
+            });
+        if record.pid != pid || record.started != started {
+            *record = GoneRecord {
+                pid,
+                started,
+                last_external: None,
+                gone: None,
+                suspended: false,
+            };
+        }
+        if let Some((seen, tag)) = record.gone.take() {
+            record.last_external = Some((seen, tag));
+        }
+        record.suspended = true;
     }
 
     /// Forget windows that no longer exist.
@@ -1061,18 +1111,35 @@ pub fn merge_windows(
             let hook_time = fresh
                 .filter(|_| hook_state != STATE_UNKNOWN)
                 .map(|file| file.time);
-            let gone_at = gone.step(
-                &process.tty,
-                process.pid,
-                process.started,
-                background
-                    .then_some(best_tag)
-                    .flatten()
-                    .or_else(|| footer_external.then_some(TAG_COMMAND)),
-                hook_state == STATE_IDLE,
-                hook_time.unwrap_or(0),
-                now,
-            );
+            let hook_time = if process.agent == AGENT_CODEX {
+                hook_time
+                    .into_iter()
+                    .chain(own.and_then(|file| file.main_event_time))
+                    .max()
+            } else {
+                hook_time
+            };
+            let external_tag = background
+                .then_some(best_tag)
+                .flatten()
+                .or_else(|| footer_external.then_some(TAG_COMMAND));
+            let gone_at = if process.agent == AGENT_CODEX
+                && external_tag.is_none()
+                && !own.is_some_and(|file| file.background_observed)
+            {
+                gone.suspend(&process.tty, process.pid, process.started);
+                None
+            } else {
+                gone.step(
+                    &process.tty,
+                    process.pid,
+                    process.started,
+                    external_tag,
+                    hook_state == STATE_IDLE,
+                    hook_time.unwrap_or(0),
+                    now,
+                )
+            };
             let (state, since, external, bg_health) = if hook_state == STATE_UNKNOWN {
                 jobs.clear();
                 (STATE_UNKNOWN, None, None, None)
@@ -1277,6 +1344,7 @@ fn read_window_files_owned(
         return WindowFiles::default();
     }
     let state = raw.and_then(|text| serde_json::from_str::<StateFile>(&text).ok());
+    let main_event_time = state.as_ref().map(|state| state.time);
     let projects = dir.parent().map(|claude| claude.join("projects"));
     let marks: Vec<SubMark> = std::fs::read_dir(dir.join(format!("{tty}.子代理")))
         .map(|entries| {
@@ -1349,6 +1417,8 @@ fn read_window_files_owned(
         subagent_jobs,
         last_prompt,
         footer_background: 0,
+        background_observed: false,
+        main_event_time,
     }
 }
 
@@ -1439,6 +1509,8 @@ struct CodexSnapshot {
     last_prompt: Option<String>,
     subagents: Vec<CodexSnapshotSubagent>,
     jobs: Vec<CodexSnapshotJob>,
+    #[serde(default)]
+    background_observed: bool,
 }
 
 #[derive(Deserialize)]
@@ -1521,6 +1593,18 @@ async fn collect_codex_snapshots(ids: &HashSet<String>) -> HashMap<String, Codex
         .unwrap_or_default()
 }
 
+fn codex_snapshot_identity<'a>(
+    direct_id: Option<&'a str>,
+    hook_missing: bool,
+    footer_id: Option<&'a str>,
+) -> Option<&'a str> {
+    match direct_id {
+        Some(id) if hook_missing => Some(id),
+        Some(_) => None,
+        None => footer_id,
+    }
+}
+
 fn snapshot_job_kind(kind: &str) -> Option<&'static str> {
     TAG_ORDER.iter().copied().find(|tag| *tag == kind)
 }
@@ -1532,6 +1616,7 @@ fn apply_codex_snapshot(
     now: i64,
     footer_state: &str,
 ) {
+    own.background_observed &= snapshot.background_observed;
     if let Some(mut state) = snapshot.state {
         if matches!(state.state.as_str(), "干活" | "空闲" | "等你" | "等批准")
             && state.time > 0
@@ -1540,6 +1625,7 @@ fn apply_codex_snapshot(
             // A resumed session can predate its new TUI. Use the stable process birth,
             // never this poll's time, or disappearance tracking would be erased each scan.
             state.time = state.time.max(process.started);
+            own.main_event_time = Some(state.time);
             if footer_state == "未识别"
                 || matches!(state.state.as_str(), "等你" | "等批准")
             {
@@ -1770,32 +1856,51 @@ async fn scan_windows() -> Result<ClaudeWindowsReport, String> {
     // Only the current native footer can bind a shared TUI to an app-server thread. A missing
     // or duplicate UUID has no binding this scan, including after /new or /resume.
     let readings = crate::codex_terminal::collect(&processes, now).await;
-    let shared_ids: HashSet<String> = readings
+    let direct_ids: HashSet<&str> = direct_codex.values().map(|owner| owner.id.as_str()).collect();
+    let mut snapshot_ids: HashSet<String> = readings
         .iter()
         .filter_map(|(tty, reading)| {
             let process = processes.iter().find(|process| process.tty == *tty)?;
             (process.agent == AGENT_CODEX && !direct_codex.contains_key(&process.pid))
-                .then(|| reading.session_id.clone())
+                .then(|| reading.session_id.as_deref())
                 .flatten()
+                .filter(|id| !direct_ids.contains(id))
+                .map(str::to_owned)
         })
         .collect();
-    let mut snapshots = collect_codex_snapshots(&shared_ids).await;
+    // A direct TUI already has stronger ownership proof from its open root rollout. A resumed
+    // thread can have no fresh hook yet; bootstrap only that otherwise empty file set.
+    for process in &processes {
+        if process.agent == AGENT_CODEX
+            && files.get(&process.tty).is_some_and(|file| file.state.is_none())
+        {
+            if let Some(owner) = direct_codex.get(&process.pid) {
+                snapshot_ids.insert(owner.id.clone());
+            }
+        }
+    }
+    let mut snapshots = collect_codex_snapshots(&snapshot_ids).await;
     for (tty, reading) in readings {
         let session_id = reading.session_id.clone();
         let footer_state = reading.state.state.clone();
         if let Some(own) = files.get_mut(&tty) {
+            let hook_missing = own.state.is_none();
             merge_codex_footer(own, reading);
-            if let Some((process, snapshot)) = processes
+            let process = processes
                 .iter()
-                .find(|process| process.tty == tty && process.agent == AGENT_CODEX)
-                .filter(|process| !direct_codex.contains_key(&process.pid))
-                .and_then(|process| {
-                    snapshots
-                        .remove(session_id.as_deref()?)
-                        .map(|snapshot| (process, snapshot))
-                })
-            {
-                apply_codex_snapshot(own, snapshot, process, now, &footer_state);
+                .find(|process| process.tty == tty && process.agent == AGENT_CODEX);
+            if let Some(process) = process {
+                let direct = direct_codex.get(&process.pid);
+                let snapshot_id = codex_snapshot_identity(
+                    direct.map(|owner| owner.id.as_str()),
+                    hook_missing,
+                    session_id.as_deref().filter(|id| !direct_ids.contains(id)),
+                );
+                if let Some(snapshot) = snapshot_id.and_then(|id| snapshots.remove(id)) {
+                    apply_codex_snapshot(own, snapshot, process, now, &footer_state);
+                } else if direct.is_none() || hook_missing {
+                    own.background_observed = false;
+                }
             }
         }
     }
@@ -1829,6 +1934,7 @@ async fn scan_windows() -> Result<ClaudeWindowsReport, String> {
 /// hook. Shared TUI rows have no hook state and therefore remain unknown when capture fails.
 fn merge_codex_footer(own: &mut WindowFiles, reading: crate::codex_terminal::ScreenReading) {
     own.footer_background = reading.background;
+    own.background_observed = reading.background_observed;
     if reading.state.state != "未识别" || own.state.is_none() {
         own.state = Some(reading.state);
     }
@@ -1927,6 +2033,31 @@ mod tests {
     }
 
     #[test]
+    fn direct_resume_bootstraps_only_its_verified_owner_when_hook_is_missing() {
+        let owner = "01a1cc9c-b9fe-79a1-99f4-f3d45998f700";
+        let other = "01a1cc9d-b9fe-79a1-99f4-f3d45998f701";
+        assert_eq!(codex_snapshot_identity(Some(owner), true, Some(other)), Some(owner));
+        assert_eq!(codex_snapshot_identity(Some(owner), false, Some(other)), None);
+        assert_eq!(codex_snapshot_identity(None, true, None), None);
+        assert_eq!(codex_snapshot_identity(None, true, Some(other)), Some(other));
+        let mut process = process(9, "ttys009", 200);
+        process.agent = AGENT_CODEX;
+        let mut own = WindowFiles {
+            state: Some(StateFile { state: "未识别".into(), time: 220 }),
+            ..Default::default()
+        };
+        assert_eq!(own.state.as_ref().unwrap().state, "未识别");
+        apply_codex_snapshot(&mut own, CodexSnapshot {
+            id: owner.into(), rollout: format!("/tmp/sessions/rollout-{owner}.jsonl"),
+            state: Some(StateFile { state: "空闲".into(), time: 100 }),
+            last_prompt: None, subagents: vec![], jobs: vec![], background_observed: true,
+        }, &process, 230, "未识别");
+        assert_eq!(own.state.as_ref().unwrap().state, "空闲");
+        assert_eq!(own.state.as_ref().unwrap().time, 200);
+        assert!(!own.background_observed); // the missing footer still cannot prove zero
+    }
+
+    #[test]
     fn shared_snapshot_clamps_resume_time_and_prioritizes_user_waiting() {
         let id = "01a1cc9c-b9fe-79a1-99f4-f3d45998f700";
         let make = || CodexSnapshot {
@@ -1940,14 +2071,18 @@ mod tests {
             jobs: vec![CodexSnapshotJob {
                 kind: "命令".into(), since: 250, last_active: Some(260), health: "quiet".into(),
             }],
+            background_observed: true,
         };
         let mut process = process(10, "ttys002", 200);
         process.agent = AGENT_CODEX;
         let mut own = WindowFiles {
             state: Some(StateFile { state: "空闲".into(), time: 300 }),
+            background_observed: true,
             ..Default::default()
         };
         apply_codex_snapshot(&mut own, make(), &process, 400, "空闲");
+        assert!(own.background_observed);
+        assert_eq!(own.main_event_time, Some(200));
         assert_eq!(own.state.as_ref().unwrap().state, "等你");
         assert_eq!(own.state.as_ref().unwrap().time, 200);
         assert_eq!(own.last_prompt.as_deref(), Some("请继续检查"));
@@ -1962,6 +2097,11 @@ mod tests {
         apply_codex_snapshot(&mut own, make(), &process, 402, "未识别");
         assert_eq!(own.state.as_ref().unwrap().state, "等你");
         assert_eq!(own.state.as_ref().unwrap().time, 200);
+        let mut incomplete = make();
+        incomplete.background_observed = false;
+        own.background_observed = true;
+        apply_codex_snapshot(&mut own, incomplete, &process, 403, "未识别");
+        assert!(!own.background_observed);
     }
 
     #[test]
@@ -2921,6 +3061,7 @@ mod tests {
                     time: 200,
                 }),
                 footer_background: 2,
+                background_observed: true,
                 ..Default::default()
             },
         )]);
@@ -2974,6 +3115,69 @@ mod tests {
     }
 
     #[test]
+    fn codex_blind_gap_preserves_background_evidence_and_restarts_gone_clock() {
+        for shared_job in [false, true] {
+            let process = ClaudeProcess {
+                agent: AGENT_CODEX,
+                ..process(9, "ttys009", 100)
+            };
+            let mut file = WindowFiles {
+                state: Some(StateFile { state: "空闲".into(), time: 200 }),
+                footer_background: if shared_job { 0 } else { 1 },
+                background_observed: true,
+                ..Default::default()
+            };
+            if shared_job {
+                file.subagent_jobs.push(BgJob {
+                    kind: TAG_COMMAND,
+                    since: 205,
+                    last_active: Some(209),
+                    health: HEALTH_OK,
+                });
+            }
+            let mut gone = GoneTracker::default();
+            let merge = |file: &WindowFiles, gone: &mut GoneTracker, now| {
+                let files = HashMap::from([("ttys009".into(), file.clone())]);
+                merge_windows(
+                    &[process.clone()], &HashMap::new(), &HashMap::new(), &[], &files,
+                    &HashMap::new(), &HashMap::new(), gone, now,
+                ).remove(0)
+            };
+            assert_eq!(merge(&file, &mut gone, 210).state, STATE_EXTERNAL);
+            file.footer_background = 0;
+            file.subagent_jobs.clear();
+            file.background_observed = false; // direct screen loss or shared inventory failure
+            for now in [211, 500, 800] {
+                let blind = merge(&file, &mut gone, now);
+                assert_eq!((blind.state, blind.bg_health), (STATE_IDLE, None));
+            }
+            file.background_observed = true; // complete footer and, if shared, complete inventory
+            assert_eq!(merge(&file, &mut gone, 801).state, STATE_IDLE);
+            assert_eq!(merge(&file, &mut gone, 980).state, STATE_IDLE);
+            let missing = merge(&file, &mut gone, 981);
+            assert_eq!(
+                (missing.state, missing.external, missing.bg_health),
+                (STATE_EXTERNAL, Some(TAG_COMMAND), Some(HEALTH_GONE))
+            );
+            assert!(missing.jobs.is_empty());
+            file.state = Some(StateFile { state: "干活".into(), time: 990 });
+            assert_eq!(merge(&file, &mut gone, 991).state, STATE_WORKING);
+            file.state = Some(StateFile { state: "空闲".into(), time: 1_000 });
+            assert_eq!(merge(&file, &mut gone, 1_001).state, STATE_IDLE);
+        }
+    }
+
+    #[test]
+    fn verified_main_event_during_blind_gap_clears_old_background() {
+        let mut gone = GoneTracker::default();
+        assert_eq!(gone.step("ttys009", 9, 100, Some(TAG_COMMAND), true, 200, 210), None);
+        gone.suspend("ttys009", 9, 100);
+        // The hook or root snapshot changed at 600 while the footer was unreadable.
+        assert_eq!(gone.step("ttys009", 9, 100, None, true, 600, 801), None);
+        assert_eq!(gone.step("ttys009", 9, 100, None, true, 600, 1_100), None);
+    }
+
+    #[test]
     fn codex_footer_unknown_keeps_verified_direct_hook_but_not_shared_state() {
         let reading = |state: &str| crate::codex_terminal::ScreenReading {
             state: StateFile {
@@ -2981,6 +3185,7 @@ mod tests {
                 time: 300,
             },
             background: 0,
+            background_observed: !matches!(state, "未识别" | "等批准"),
             session_id: None,
         };
         for hook in ["干活", "空闲", "等你", "等批准"] {

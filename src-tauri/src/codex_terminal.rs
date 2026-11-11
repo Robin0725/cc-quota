@@ -95,6 +95,24 @@ fn approval_overlay(screen: &str) -> bool {
         && panel[command].strip_prefix("$ ") == Some(running)
 }
 
+/// The current Codex TUI places one pending async question between the main turn status and
+/// composer. Only this complete, observed three-line suffix is a decoration of that status.
+fn strip_one_queued_question<'a, 'b>(status: &'a [&'b str]) -> &'a [&'b str] {
+    let end = status
+        .iter()
+        .rposition(|line| !line.is_empty())
+        .map_or(0, |i| i + 1);
+    if end >= 3
+        && status[end - 3] == "• Queued follow-up inputs"
+        && status[end - 2] == "? 1 question"
+        && status[end - 1] == "⇧← to answer"
+    {
+        &status[..end - 3]
+    } else {
+        status
+    }
+}
+
 /// Codex's footer owns the interrupt hint. Quoted output farther up the screen is not status.
 /// A missing/truncated footer, /help overlay, or an unknown layout supplies no evidence.
 pub(crate) fn screen_state(screen: &str) -> Option<ScreenState> {
@@ -124,7 +142,7 @@ pub(crate) fn screen_state(screen: &str) -> Option<ScreenState> {
         return None;
     }
     // Only the footer's short status area immediately above the input can be active.
-    let status = &lines[prompt.saturating_sub(12)..prompt];
+    let status = strip_one_queued_question(&lines[prompt.saturating_sub(12)..prompt]);
     // The tip is a footer decoration and may wrap onto several plain lines.
     // Ignore its whole suffix, while keeping the status immediately before it.
     let tip = status
@@ -331,6 +349,9 @@ pub(crate) struct ScreenTracker {
 pub(crate) struct ScreenReading {
     pub state: StateFile,
     pub background: u32,
+    /// A complete ordinary footer can prove zero background terminals; a missing footer or
+    /// approval panel cannot.
+    pub background_observed: bool,
     /// Current thread printed by this TUI after its live composer, if visible in full.
     pub session_id: Option<String>,
 }
@@ -368,11 +389,15 @@ impl ScreenTracker {
                             .max(p.started),
                     });
                 if entry.state != screen.state {
+                    let unobserved_transition = screen.state == "未识别"
+                        || (entry.state == "未识别" && screen.state == "空闲");
                     entry.state = screen.state.into();
-                    entry.time = screen
-                        .elapsed
-                        .map_or(now, |n| now.saturating_sub(n))
-                        .max(p.started);
+                    if !unobserved_transition {
+                        entry.time = screen
+                            .elapsed
+                            .map_or(now, |n| now.saturating_sub(n))
+                            .max(p.started);
+                    }
                 } else if let Some(elapsed) = screen.elapsed {
                     // A new turn can start between polls, without an observed idle sample.
                     let candidate = now.saturating_sub(elapsed).max(p.started);
@@ -385,6 +410,7 @@ impl ScreenTracker {
                     ScreenReading {
                         state: entry.clone(),
                         background: screen.background,
+                        background_observed: !matches!(screen.state, "未识别" | "等批准"),
                         session_id: None,
                     },
                 ))
@@ -516,6 +542,20 @@ mod tests {
     }
 
     #[test]
+    fn complete_native_queued_question_keeps_the_main_turn_working() {
+        // tty007, 11-12: the async question is a footer pane below an ongoing turn.
+        let body = "• Running /usr/bin/python3 /private/tmp/codex-full-alignment/probe_current_status.py\n\n• Working (41m 24s • esc to interrupt) · 1 background terminal running · /ps to view\n\n• Queued follow-up inputs\n? 1 question\n⇧← to answer";
+        assert_eq!(
+            screen_state(&screen(body)),
+            Some(ScreenState { state: "干活", elapsed: Some(2484), background: 1 })
+        );
+        assert!(screen_state(&screen(&body.replace("? 1 question", "? 2 questions"))).is_none());
+        assert!(screen_state(&screen(&body.replace("⇧← to answer", "⇧← to answer later"))).is_none());
+        assert!(screen_state(&screen(&body.replace("• Queued follow-up inputs\n", ""))).is_none());
+        assert!(screen_state(&screen(&(body.to_owned() + "\nUnexpected panel text"))).is_none());
+    }
+
+    #[test]
     fn complete_native_approval_panel_is_current_tty_only() {
         let panel = "• Running /usr/bin/true\n\n  Would you like to run the following command?\n\n  Environment: local\n  Reason: 请确认这条无副作用的命令\n\n  $ /usr/bin/true\n\n› 1. Yes, proceed (y)\n  2. Yes, and don't ask again for commands that start with `/usr/bin/true` (p)\n  3. No, and tell Codex what to do differently (esc)\n\nPress enter to confirm or esc to cancel\n";
         assert_eq!(
@@ -528,6 +568,7 @@ mod tests {
         let mut tracker = ScreenTracker::default();
         let readings = tracker.apply(&[process(9, "ttys009", 100)], &parse_screens(&capture), 200);
         assert_eq!(readings["ttys009"].state.state, "等批准");
+        assert!(!readings["ttys009"].background_observed);
         assert!(readings["ttys009"].session_id.is_none());
         assert!(screen_state(&panel.replace("  2. Yes,", "› 2. Yes,")).is_none());
         assert!(screen_state(&panel.replace("3. No, and tell Codex what to do differently (esc)", "3. No")).is_none());
@@ -700,8 +741,9 @@ mod tests {
         assert_eq!(tracker.entries.len(), 1);
         let missing = tracker.apply(&replacement, &HashMap::new(), 230);
         assert_eq!(missing["ttys002"].state.state, "未识别");
+        assert!(!missing["ttys002"].background_observed);
         let restored = tracker.apply(&replacement, &parsed, 240);
         assert_eq!(restored["ttys002"].state.state, "空闲");
-        assert_eq!(restored["ttys002"].state.time, 240);
+        assert_eq!(restored["ttys002"].state.time, 220);
     }
 }
