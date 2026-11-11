@@ -113,6 +113,46 @@ fn strip_one_queued_question<'a, 'b>(status: &'a [&'b str]) -> &'a [&'b str] {
     }
 }
 
+/// After a completed turn, Codex can append its own Recap and Next block above the composer.
+/// Strip only a complete block directly following Worked for; arbitrary reply text stays put.
+fn strip_completed_recap<'a, 'b>(status: &'a [&'b str]) -> &'a [&'b str] {
+    let end = status
+        .iter()
+        .rposition(|line| !line.is_empty())
+        .map_or(0, |i| i + 1);
+    if end < 3 || !status[end - 1].starts_with("Next: ")
+        || status[end - 1].len() == "Next: ".len()
+    {
+        return status;
+    }
+    let Some(recap) = status[..end - 1]
+        .iter()
+        .rposition(|line| line.starts_with("↳ Recap: "))
+    else {
+        return status;
+    };
+    if status[recap].len() == "↳ Recap: ".len()
+        || !status[recap + 1..end - 1].iter().all(|line| {
+            !line.is_empty()
+                && !line.starts_with('›')
+                && !line.starts_with("• ")
+                && !line.starts_with("◦ ")
+                && !line.starts_with("Worked for ")
+                && !line.starts_with("Next: ")
+        })
+    {
+        return status;
+    }
+    let before = &status[..recap];
+    let Some(worked) = before.iter().rposition(|line| line.starts_with("Worked for ")) else {
+        return status;
+    };
+    if !before[worked + 1..].iter().all(|line| line.is_empty()) {
+        return status;
+    }
+    before
+}
+
 /// Codex's footer owns the interrupt hint. Quoted output farther up the screen is not status.
 /// A missing/truncated footer, /help overlay, or an unknown layout supplies no evidence.
 pub(crate) fn screen_state(screen: &str) -> Option<ScreenState> {
@@ -143,6 +183,7 @@ pub(crate) fn screen_state(screen: &str) -> Option<ScreenState> {
     }
     // Only the footer's short status area immediately above the input can be active.
     let status = strip_one_queued_question(&lines[prompt.saturating_sub(12)..prompt]);
+    let status = strip_completed_recap(status);
     // The tip is a footer decoration and may wrap onto several plain lines.
     // Ignore its whole suffix, while keeping the status immediately before it.
     let tip = status
@@ -553,6 +594,23 @@ mod tests {
         assert!(screen_state(&screen(&body.replace("⇧← to answer", "⇧← to answer later"))).is_none());
         assert!(screen_state(&screen(&body.replace("• Queued follow-up inputs\n", ""))).is_none());
         assert!(screen_state(&screen(&(body.to_owned() + "\nUnexpected panel text"))).is_none());
+    }
+
+    #[test]
+    fn complete_native_recap_next_block_keeps_finished_turn_idle() {
+        // tty000, 11-12: text is shortened, preserving the observed wrap and footer structure.
+        let body = "• 角色资料已核验，当前数值校准继续。\n\nWorked for 1m 26s • 6:13 AM\n\n↳ Recap: 当前重点是数值校准与测试收红。两项旧红仍待处理，独立复核尚未完成；原暂停项\n保持不动。\nNext: 继续处理旧红与数值校准，再交测试线独立复核。";
+        assert_eq!(
+            screen_state(&screen(body)),
+            Some(ScreenState { state: "空闲", elapsed: None, background: 0 })
+        );
+        let waiting = body.replace("• 角色资料已核验，当前数值校准继续。", "🔔 要你：验收资料");
+        assert_eq!(screen_state(&screen(&waiting)).unwrap().state, "等你");
+        assert!(screen_state(&screen(&body.replace("Next: 继续处理旧红与数值校准，再交测试线独立复核。", ""))).is_none());
+        assert!(screen_state(&screen(&body.replace("Next: 继续处理旧红与数值校准，再交测试线独立复核。", "Next: "))).is_none());
+        assert!(screen_state(&screen(&body.replace("保持不动。", "› 新指令\n保持不动。"))).is_none());
+        assert!(screen_state(&screen(&(body.to_owned() + "\n另一段正文"))).is_none());
+        assert!(screen_state(&screen(&body.replace("保持不动。", "• 另一条状态\n保持不动。"))).is_none());
     }
 
     #[test]
