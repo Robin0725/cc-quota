@@ -994,6 +994,11 @@ button.sub-chip--critical:hover { background: #ad2a1a; }
 .bt-row--wait .bt-row-name { color: var(--bt-wait); }
 .bt-row--wait .bt-dot { flex: 0 0 auto; width: 9px; height: 9px; margin: 0 3px; border-radius: 50%; background: var(--bt-wait); }
 .bt-wait-hint { margin-left: auto; min-width: 0; overflow: hidden; color: var(--ep-muted); font-size: 11px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.bt-launch-mode { flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; gap: 3px; min-width: 0; color: var(--ep-muted); font-size: 11px; font-weight: 600; }
+.bt-launch-mode span { margin-right: auto; }
+.bt-launch-mode button { min-height: 25px; margin: 0; padding: 2px 8px; border: 1px solid var(--bt-line); border-radius: 7px; color: var(--ep-muted); background: var(--bt-card); font-size: 11px; font-weight: 680; cursor: pointer; }
+.bt-launch-mode button[aria-pressed="true"] { border-color: var(--bt-blue); color: #fff; background: var(--bt-blue); }
+.bt-launch-mode button:disabled { opacity: 0.55; cursor: default; }
 .bt-launch { flex: 0 0 auto; width: 100%; min-height: 40px; margin: 0; padding: 0 10px; border: 0; border-radius: 12px; color: #fff; background: linear-gradient(120deg, #3a7ff7, #2f6fed); box-shadow: 0 6px 16px rgba(47, 111, 237, 0.3); font-size: 13px; font-weight: 760; white-space: normal; cursor: pointer; }
 .bt-launch:active:not(:disabled) { transform: scale(0.98); }
 .bt-launch:disabled { opacity: 0.4; box-shadow: none; cursor: default; }

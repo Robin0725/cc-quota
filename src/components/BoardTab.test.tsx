@@ -26,6 +26,7 @@ const launchButton = (container: HTMLElement) => container.querySelector<HTMLBut
 
 describe("task drawer", () => {
   beforeEach(() => {
+    window.localStorage.removeItem("cc-quota.board.launch-agent");
     bridge.runBoardAction.mockReset().mockResolvedValue({ ok: true, msg: "已启动 2 个指挥台" });
     bridge.fetchBoard.mockReset().mockResolvedValue({ data: mockBoard(now), scriptMissing: false, runFailed: false });
   });
@@ -108,6 +109,31 @@ describe("task drawer", () => {
     await waitFor(() => expect(drawerState(container)).toBe("closed"));
     expect(text(container.querySelector(".ep-notice"))).toBe("已启动 2 个指挥台");
     await waitFor(() => expect(bridge.fetchBoard).toHaveBeenCalled());
+  });
+
+  it("Codex selection reaches the dispatch command and only changes future launches", async () => {
+    const { container } = panel();
+    const options = [...container.querySelectorAll<HTMLButtonElement>(".bt-launch-mode button")];
+    expect(options.map((button) => [button.textContent, button.getAttribute("aria-pressed")])).toEqual([["Claude", "true"], ["Codex", "false"]]);
+    click(options[1]);
+    expect(options[1].getAttribute("aria-pressed")).toBe("true");
+    click(launchButton(container));
+    await waitFor(() => expect(bridge.runBoardAction).toHaveBeenCalledWith("启动", ["--用", "codex", "--项目", "不渡", "永夜挽歌", "僵尸列车", "自走棋"]));
+  });
+
+  it("remembers the selected agent after the drawer and app remount", () => {
+    const first = panel();
+    const buttons = first.container.querySelectorAll<HTMLButtonElement>(".bt-launch-mode button");
+    click(buttons[1]);
+    expect(window.localStorage.getItem("cc-quota.board.launch-agent")).toBe("codex");
+    click(first.container.querySelector(`.bt-head .bt-icon[aria-label="收起"]`));
+    click(first.container.querySelector(".bt-dock"));
+    expect(buttons[1].getAttribute("aria-pressed")).toBe("true");
+    first.unmount();
+    const second = panel();
+    expect(second.container.querySelectorAll<HTMLButtonElement>(".bt-launch-mode button")[1].getAttribute("aria-pressed")).toBe("true");
+    click(second.container.querySelectorAll(".bt-launch-mode button")[0]);
+    expect(window.localStorage.getItem("cc-quota.board.launch-agent")).toBe("claude");
   });
 
   it("a failed launch keeps the drawer open", async () => {

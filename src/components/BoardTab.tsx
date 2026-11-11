@@ -25,6 +25,15 @@ interface Props {
   today?: Date;
 }
 
+type LaunchAgent = "claude" | "codex";
+const LAUNCH_AGENT_KEY = "cc-quota.board.launch-agent";
+function readLaunchAgent(): LaunchAgent {
+  try { return window.localStorage.getItem(LAUNCH_AGENT_KEY) === "codex" ? "codex" : "claude"; } catch { return "claude"; }
+}
+function writeLaunchAgent(agent: LaunchAgent) {
+  try { window.localStorage.setItem(LAUNCH_AGENT_KEY, agent); } catch { /* selection still works for this session */ }
+}
+
 const monthDay = (value: string | null | undefined): string => (value && value.length >= 10 ? `${value.slice(5, 7)}/${value.slice(8, 10)}` : "");
 const toggled = <T,>(set: ReadonlySet<T>, value: T): Set<T> => { const next = new Set(set); if (next.has(value)) next.delete(value); else next.add(value); return next; };
 
@@ -38,6 +47,8 @@ export function BoardTab({ data, language, onData, onNotice, onSent, full, onTog
   const [ticks, setTicks] = useState<Readonly<Record<string, boolean>>>({});
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState(false);
+  const [launchAgent, setLaunchAgent] = useState<LaunchAgent>(readLaunchAgent);
+  const chooseAgent = (agent: LaunchAgent) => { setLaunchAgent(agent); writeLaunchAgent(agent); };
 
   const refresh = async () => {
     try {
@@ -59,7 +70,7 @@ export function BoardTab({ data, language, onData, onNotice, onSent, full, onTog
     if (busy || handOver === 0) return;
     setBusy(true);
     try {
-      const result = await runBoardAction("启动", ["--项目", ...picked.map((row) => row.name)]);
+      const result = await runBoardAction("启动", [...(launchAgent === "codex" ? ["--用", "codex"] : []), "--项目", ...picked.map((row) => row.name)]);
       onNotice({ text: result.msg || (result.ok ? "" : t.boardActionFailed), ok: result.ok });
       if (result.ok) onSent();
       await refresh();
@@ -145,6 +156,14 @@ export function BoardTab({ data, language, onData, onNotice, onSent, full, onTog
             ) : null}
           </section>
         ) : null}
+      </div>
+      <div className="bt-launch-mode" role="group" aria-label={t.boardAgentLabel} title={t.boardAgentHint}>
+        <span>{t.boardAgentLabel}</span>
+        {(["claude", "codex"] as const).map((agent) => (
+          <button key={agent} type="button" aria-pressed={launchAgent === agent} disabled={busy} onClick={() => chooseAgent(agent)}>
+            {agent === "codex" ? "Codex" : "Claude"}
+          </button>
+        ))}
       </div>
       <button type="button" className="bt-launch" disabled={busy || handOver === 0} onClick={() => void launch()}>
         {busy ? t.boardBusy : t.boardLaunch(handOver, picked.length)}
