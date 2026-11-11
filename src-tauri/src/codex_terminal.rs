@@ -25,6 +25,7 @@ end tell"#;
 pub(crate) struct ScreenState {
     pub state: &'static str,
     pub elapsed: Option<i64>,
+    pub background: u32,
 }
 
 /// Codex's footer owns the interrupt hint. Quoted output farther up the screen is not status.
@@ -57,6 +58,7 @@ pub(crate) fn screen_state(screen: &str) -> Option<ScreenState> {
         Some(tip) => &status[..tip],
         None => status,
     };
+    let background = footer_background_count(status);
     let current = status.iter().rev().find(|line| {
         !line.is_empty()
             && !(line.as_bytes().first().is_some_and(u8::is_ascii_digit)
@@ -73,6 +75,7 @@ pub(crate) fn screen_state(screen: &str) -> Option<ScreenState> {
         return Some(ScreenState {
             state: "干活",
             elapsed,
+            background,
         });
     }
     if !current.is_some_and(|line| line.starts_with("Worked for ")) {
@@ -97,7 +100,27 @@ pub(crate) fn screen_state(screen: &str) -> Option<ScreenState> {
     Some(ScreenState {
         state: if bell { "等你" } else { "空闲" },
         elapsed: None,
+        background,
     })
+}
+
+fn footer_background_count(status: &[&str]) -> u32 {
+    let Some(main) = status.iter().rposition(|line| {
+        line.starts_with("Worked for ")
+            || (line.starts_with("• ") && line.contains("esc to interrupt)"))
+    }) else {
+        return 0;
+    };
+    status[main..]
+        .iter()
+        .filter_map(|line| {
+            let prefix = line.split("background terminal").next()?;
+            let number = prefix.split_whitespace().last()?.parse::<u32>().ok()?;
+            (line.contains("/ps to view") || line.contains("background terminal running"))
+                .then_some(number)
+        })
+        .last()
+        .unwrap_or(0)
 }
 
 fn elapsed_seconds(clock: &str) -> Option<i64> {
@@ -148,13 +171,18 @@ pub(crate) struct ScreenTracker {
     entries: HashMap<(u32, i64), StateFile>,
 }
 
+pub(crate) struct ScreenReading {
+    pub state: StateFile,
+    pub background: u32,
+}
+
 impl ScreenTracker {
     pub fn apply(
         &mut self,
         processes: &[ClaudeProcess],
         screens: &HashMap<String, ScreenState>,
         now: i64,
-    ) -> HashMap<String, StateFile> {
+    ) -> HashMap<String, ScreenReading> {
         self.entries.retain(|&(pid, started), _| {
             processes
                 .iter()
@@ -167,6 +195,7 @@ impl ScreenTracker {
                 let unknown = ScreenState {
                     state: "未识别",
                     elapsed: None,
+                    background: 0,
                 };
                 let screen = screens.get(&p.tty).unwrap_or(&unknown);
                 let entry = self
@@ -192,7 +221,13 @@ impl ScreenTracker {
                         entry.time = candidate;
                     }
                 }
-                Some((p.tty.clone(), entry.clone()))
+                Some((
+                    p.tty.clone(),
+                    ScreenReading {
+                        state: entry.clone(),
+                        background: screen.background,
+                    },
+                ))
             })
             .collect()
     }
@@ -200,7 +235,10 @@ impl ScreenTracker {
 
 static TRACKER: Mutex<Option<ScreenTracker>> = Mutex::new(None);
 
-pub(crate) async fn collect(processes: &[ClaudeProcess], now: i64) -> HashMap<String, StateFile> {
+pub(crate) async fn collect(
+    processes: &[ClaudeProcess],
+    now: i64,
+) -> HashMap<String, ScreenReading> {
     if !processes.iter().any(|p| p.agent == AGENT_CODEX) {
         return HashMap::new();
     }
@@ -240,29 +278,61 @@ mod tests {
     #[test]
     #[ignore]
     fn live_footer_metadata() {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let output = runtime.block_on(run_bounded("/usr/bin/osascript", &["-e", SCREEN_SCRIPT])).unwrap_or_default();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let output = runtime
+            .block_on(run_bounded("/usr/bin/osascript", &["-e", SCREEN_SCRIPT]))
+            .unwrap_or_default();
         for record in output.split('\u{1e}') {
-            let Some((tty, text)) = record.split_once('\u{1f}') else { continue; };
+            let Some((tty, text)) = record.split_once('\u{1f}') else {
+                continue;
+            };
             let lines: Vec<_> = text.lines().map(str::trim).collect();
-            let Some(prompt) = lines.iter().rposition(|line| line.starts_with('›')) else { continue; };
-            let statuses: Vec<_> = lines[..prompt].iter().rev().take(12).map(|line| (
-                line.is_empty(), line.starts_with("• "), line.contains("Working"),
-                line.contains("esc to interrupt"), line.starts_with("Worked for "),
-                line.starts_with("└ Tip:"), line.contains("background terminal"),
-                line.chars().next().map(|c| c as u32),
-            )).collect();
-            println!("FOOTER_META {tty} {statuses:?} parsed={:?}", screen_state(text));
+            let Some(prompt) = lines.iter().rposition(|line| line.starts_with('›')) else {
+                continue;
+            };
+            let statuses: Vec<_> = lines[..prompt]
+                .iter()
+                .rev()
+                .take(12)
+                .map(|line| {
+                    (
+                        line.is_empty(),
+                        line.starts_with("• "),
+                        line.contains("Working"),
+                        line.contains("esc to interrupt"),
+                        line.starts_with("Worked for "),
+                        line.starts_with("└ Tip:"),
+                        line.contains("background terminal"),
+                        line.chars().next().map(|c| c as u32),
+                    )
+                })
+                .collect();
+            println!(
+                "FOOTER_META {tty} {statuses:?} parsed={:?}",
+                screen_state(text)
+            );
         }
     }
 
     #[test]
     fn current_busy_footer_and_finished_response() {
-        assert_eq!(screen_state(&screen("• Working (10m 53s • esc to interrupt) · 1 background terminal running\n └ Tip: use /hooks")), Some(ScreenState { state: "干活", elapsed: Some(653) }));
-        assert_eq!(screen_state(&screen("• Working (10m 53s • esc to interrupt)\n └ Tip: Keep your prompt short\n and include the relevant files\n when asking for changes")), Some(ScreenState { state: "干活", elapsed: Some(653) }));
-        assert_eq!(screen_state(&screen("└ Tip: an old quoted tip\n› 继续\n• Working (5s • esc to interrupt)")), Some(ScreenState { state: "干活", elapsed: Some(5) }));
-        assert_eq!(screen_state(&screen("• 完成。\n\n Worked for 7m 12s • 3:23 AM\n\n 2 background terminals running · /ps to view")), Some(ScreenState { state: "空闲", elapsed: None }));
-        assert_eq!(screen_state(&screen("• 完成。\n Worked for 7m 12s • 3:23 AM\n └ Tip: use /hooks\n and see available commands")), Some(ScreenState { state: "空闲", elapsed: None }));
+        assert_eq!(screen_state(&screen("• Working (10m 53s • esc to interrupt) · 1 background terminal running\n └ Tip: use /hooks")), Some(ScreenState { state: "干活", elapsed: Some(653), background: 1 }));
+        assert_eq!(screen_state(&screen("• Working (10m 53s • esc to interrupt)\n └ Tip: Keep your prompt short\n and include the relevant files\n when asking for changes")), Some(ScreenState { state: "干活", elapsed: Some(653), background: 0 }));
+        assert_eq!(
+            screen_state(&screen(
+                "└ Tip: an old quoted tip\n› 继续\n• Working (5s • esc to interrupt)"
+            )),
+            Some(ScreenState {
+                state: "干活",
+                elapsed: Some(5),
+                background: 0
+            })
+        );
+        assert_eq!(screen_state(&screen("• 完成。\n\n Worked for 7m 12s • 3:23 AM\n\n 2 background terminals running · /ps to view")), Some(ScreenState { state: "空闲", elapsed: None, background: 2 }));
+        assert_eq!(screen_state(&screen("• 完成。\n Worked for 7m 12s • 3:23 AM\n └ Tip: use /hooks\n and see available commands")), Some(ScreenState { state: "空闲", elapsed: None, background: 0 }));
         assert_eq!(screen_state(&screen("• Working (5s • esc to interrupt)\n 1 background terminal running · /ps to view · /stop to close")).unwrap().state, "干活");
         assert_eq!(elapsed_seconds("1h 2m 3s"), Some(3723));
         assert_eq!(elapsed_seconds("-1s"), None);
@@ -306,8 +376,22 @@ mod tests {
             .state,
             "空闲"
         );
-        assert_eq!(screen_state(&screen("› 开工\n• 请验收\n• 🔔 要你：验收\n Worked for 1m • 3:23 AM")).unwrap().state, "等你");
-        assert_eq!(screen_state(&screen("› 开工\n🔔 要你：验收\n• 这只是上一段输出的引用。\n Worked for 1m • 3:23 AM")).unwrap().state, "空闲");
+        assert_eq!(
+            screen_state(&screen(
+                "› 开工\n• 请验收\n• 🔔 要你：验收\n Worked for 1m • 3:23 AM"
+            ))
+            .unwrap()
+            .state,
+            "等你"
+        );
+        assert_eq!(
+            screen_state(&screen(
+                "› 开工\n🔔 要你：验收\n• 这只是上一段输出的引用。\n Worked for 1m • 3:23 AM"
+            ))
+            .unwrap()
+            .state,
+            "空闲"
+        );
         assert_eq!(screen_state(&screen("› 开工\n• Working (2m • esc to interrupt)\n• 我已检查历史记录。\n Worked for 1m • 3:23 AM")).unwrap().state, "空闲");
         assert!(screen_state("› 开工\n• 🔔 要你：验收\n Worked for 1m • 3:23 AM").is_none());
     }
@@ -328,18 +412,25 @@ mod tests {
         let mut tracker = ScreenTracker::default();
         let processes = vec![process(10, "ttys001", 100), process(20, "ttys002", 100)];
         let files = tracker.apply(&processes, &parsed, 200);
-        assert_eq!(files["ttys001"].time, 195);
-        assert_eq!(tracker.apply(&processes, &parsed, 202)["ttys002"].time, 200);
+        assert_eq!(files["ttys001"].state.time, 195);
+        assert_eq!(
+            tracker.apply(&processes, &parsed, 202)["ttys002"]
+                .state
+                .time,
+            200
+        );
         let replacement = vec![process(30, "ttys002", 210)];
         assert_eq!(
-            tracker.apply(&replacement, &parsed, 220)["ttys002"].time,
+            tracker.apply(&replacement, &parsed, 220)["ttys002"]
+                .state
+                .time,
             220
         );
         assert_eq!(tracker.entries.len(), 1);
         let missing = tracker.apply(&replacement, &HashMap::new(), 230);
-        assert_eq!(missing["ttys002"].state, "未识别");
+        assert_eq!(missing["ttys002"].state.state, "未识别");
         let restored = tracker.apply(&replacement, &parsed, 240);
-        assert_eq!(restored["ttys002"].state, "空闲");
-        assert_eq!(restored["ttys002"].time, 240);
+        assert_eq!(restored["ttys002"].state.state, "空闲");
+        assert_eq!(restored["ttys002"].state.time, 240);
     }
 }

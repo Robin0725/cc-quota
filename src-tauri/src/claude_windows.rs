@@ -200,6 +200,8 @@ pub struct WindowFiles {
     /// Those same subagents as jobs, with health already computed.
     pub subagent_jobs: Vec<BgJob>,
     pub last_prompt: Option<String>,
+    /// Count read from this Codex TUI's visible footer; it is not a health-checked job.
+    pub footer_background: u32,
 }
 
 pub fn map_state(value: &str) -> &'static str {
@@ -312,16 +314,39 @@ fn is_codex_background_mode(args: &str) -> bool {
     // an interactive window. `ps` has already lost argv quoting, so never scan ahead.
     let mut words = args.split_whitespace().skip(1);
     while let Some(word) = words.next() {
-        if word == "--" { return false; }
-        if matches!(word, "-m" | "--model" | "-c" | "--config" | "-C" | "--cd"
-            | "-i" | "--image" | "-p" | "--profile" | "-s" | "--sandbox"
-            | "-a" | "--ask-for-approval" | "--enable" | "--disable"
-            | "--add-dir" | "--local-provider") {
+        if word == "--" {
+            return false;
+        }
+        if matches!(
+            word,
+            "-m" | "--model"
+                | "-c"
+                | "--config"
+                | "-C"
+                | "--cd"
+                | "-i"
+                | "--image"
+                | "-p"
+                | "--profile"
+                | "-s"
+                | "--sandbox"
+                | "-a"
+                | "--ask-for-approval"
+                | "--enable"
+                | "--disable"
+                | "--add-dir"
+                | "--local-provider"
+        ) {
             words.next();
             continue;
         }
-        if word.starts_with('-') { continue; }
-        return matches!(word, "exec" | "e" | "app-server" | "exec-server" | "mcp-server");
+        if word.starts_with('-') {
+            continue;
+        }
+        return matches!(
+            word,
+            "exec" | "e" | "app-server" | "exec-server" | "mcp-server"
+        );
     }
     false
 }
@@ -886,7 +911,9 @@ pub fn name_from_args(args: &str) -> Option<String> {
             continue;
         }
         let ends_name = |i: usize| {
-            chars.get(i + 1).map_or(true, |(_, c)| "。，,；;：:！!？?」）)".contains(*c))
+            chars
+                .get(i + 1)
+                .map_or(true, |(_, c)| "。，,；;：:！!？?」）)".contains(*c))
         };
         let found = (1..chars.len().min(13))
             .find(|&i| chars[i].1 == '线' && ends_name(i))
@@ -1023,11 +1050,15 @@ pub fn merge_windows(
                 .any(|job| job.kind != TAG_SUBAGENT && job.kind != TAG_COMMAND);
             let background =
                 !waiting_on_user && !jobs.is_empty() && (hook_state == STATE_IDLE || labeled);
+            let footer_background =
+                process.agent == AGENT_CODEX && own.is_some_and(|file| file.footer_background > 0);
             let best_tag = jobs
                 .iter()
                 .map(|job| job.kind)
                 .min_by_key(|kind| tag_rank(kind));
-            let hook_time = fresh.filter(|_| hook_state != STATE_UNKNOWN).map(|file| file.time);
+            let hook_time = fresh
+                .filter(|_| hook_state != STATE_UNKNOWN)
+                .map(|file| file.time);
             let gone_at = gone.step(
                 &process.tty,
                 process.pid,
@@ -1052,6 +1083,9 @@ pub fn merge_windows(
                     best_tag,
                     Some(health),
                 )
+            } else if footer_background && !waiting_on_user && hook_state == STATE_IDLE {
+                // The footer proves a count, but not a job identity, activity or failure.
+                (STATE_EXTERNAL, hook_time, Some(TAG_COMMAND), None)
             } else if let (Some((at, tag)), false) = (gone_at, waiting_on_user) {
                 jobs.clear();
                 (STATE_EXTERNAL, Some(at), Some(tag), Some(HEALTH_GONE))
@@ -1075,7 +1109,8 @@ pub fn merge_windows(
                     .unwrap_or_else(|| "终端".to_string()),
                 state,
                 since,
-                background: own.map(|file| file.subagents).unwrap_or(0) + tree.background_shells,
+                background: (own.map(|file| file.subagents).unwrap_or(0) + tree.background_shells)
+                    .max(own.map(|file| file.footer_background).unwrap_or(0)),
                 external,
                 jobs,
                 bg_health,
@@ -1194,17 +1229,49 @@ fn valid_agent_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+#[cfg(test)]
 fn read_window_files(dir: &Path, process: &ClaudeProcess, now: i64) -> WindowFiles {
-    // Shared Codex app-server hooks have no proven tty owner. Never attach their
-    // stale prompt/subagent markers (or a previous Claude's files) to this row.
-    // Codex state is supplied by its own visible terminal footer below.
-    if process.agent == AGENT_CODEX {
+    read_window_files_owned(dir, process, None, now)
+}
+
+fn read_window_files_owned(
+    dir: &Path,
+    process: &ClaudeProcess,
+    direct: Option<&crate::codex_owner::DirectSession>,
+    now: i64,
+) -> WindowFiles {
+    // A shared app-server cannot identify its originating tty. Only a direct TUI with an
+    // independently verified open root rollout may consume the per-tty hook files.
+    if process.agent == AGENT_CODEX && direct.is_none() {
         return WindowFiles::default();
     }
     let tty = &process.tty;
-    let state = std::fs::read_to_string(dir.join(format!("{tty}.json")))
-        .ok()
-        .and_then(|text| serde_json::from_str::<StateFile>(&text).ok());
+    let raw = std::fs::read_to_string(dir.join(format!("{tty}.json"))).ok();
+    let direct_ok = direct.is_none_or(|owner| {
+        raw.as_deref()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+            .is_some_and(|value| {
+                let birth = value
+                    .get("codex_birth")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                value.get("tty").and_then(serde_json::Value::as_str) == Some(tty.as_str())
+                    && value.get("会话").and_then(serde_json::Value::as_str)
+                        == Some(owner.id.as_str())
+                    && value.get("codex_pid").and_then(serde_json::Value::as_u64)
+                        == Some(process.pid as u64)
+                    && parse_lstart(&birth.split_whitespace().collect::<Vec<_>>())
+                        == Some(process.started)
+                    && value
+                        .get("时间")
+                        .and_then(serde_json::Value::as_i64)
+                        .is_some_and(|at| at >= process.started)
+            })
+    });
+    if !direct_ok {
+        return WindowFiles::default();
+    }
+    let state = raw.and_then(|text| serde_json::from_str::<StateFile>(&text).ok());
     let projects = dir.parent().map(|claude| claude.join("projects"));
     let marks: Vec<SubMark> = std::fs::read_dir(dir.join(format!("{tty}.子代理")))
         .map(|entries| {
@@ -1214,16 +1281,58 @@ fn read_window_files(dir: &Path, process: &ClaudeProcess, now: i64) -> WindowFil
                 .filter_map(|entry| {
                     let since = modified_seconds(&entry.path())?;
                     let id = entry.file_name().to_string_lossy().into_owned();
-                    let last_active = projects
-                        .as_deref()
-                        .filter(|_| valid_agent_id(&id))
-                        .and_then(|projects| transcript_mtime(projects, &id, now));
+                    if let Some(owner) = direct {
+                        let marker =
+                            std::fs::read_to_string(entry.path())
+                                .ok()
+                                .and_then(|text| {
+                                    serde_json::from_str::<serde_json::Value>(&text).ok()
+                                })?;
+                        if marker
+                            .get("parent_session_id")
+                            .and_then(serde_json::Value::as_str)
+                            != Some(owner.id.as_str())
+                            || marker.get("agent_id").and_then(serde_json::Value::as_str)
+                                != Some(id.as_str())
+                            || !valid_agent_id(&id)
+                        {
+                            return None;
+                        }
+                    }
+                    let last_active = if let Some(owner) = direct {
+                        codex_subagent_mtime(&owner.rollout, &id, since, now)
+                    } else {
+                        projects
+                            .as_deref()
+                            .filter(|_| valid_agent_id(&id))
+                            .and_then(|projects| transcript_mtime(projects, &id, now))
+                    };
                     Some(SubMark { since, last_active })
                 })
                 .collect()
         })
         .unwrap_or_default();
-    let subagent_jobs = live_subagents(&marks, process.started, now);
+    let subagent_jobs = if direct.is_some() {
+        // A Codex marker proves the job belongs here. Without its transcript we cannot
+        // measure activity, so do not invent a "quiet" alert from marker age alone.
+        marks
+            .iter()
+            .filter(|mark| {
+                mark.since >= process.started
+                    && now - mark.last_active.unwrap_or(mark.since) < SUBAGENT_MAX_AGE_SECONDS
+            })
+            .map(|mark| BgJob {
+                kind: TAG_SUBAGENT,
+                since: mark.since,
+                last_active: mark.last_active,
+                health: mark.last_active.map_or(HEALTH_OK, |active| {
+                    job_health(TAG_SUBAGENT, mark.since, Some(active), now)
+                }),
+            })
+            .collect()
+    } else {
+        live_subagents(&marks, process.started, now)
+    };
     let prompt_path = dir.join(format!("{tty}.最后一句"));
     let last_prompt = modified_seconds(&prompt_path)
         .filter(|&time| time >= process.started)
@@ -1234,7 +1343,68 @@ fn read_window_files(dir: &Path, process: &ClaudeProcess, now: i64) -> WindowFil
         subagents: subagent_jobs.len() as u32,
         subagent_jobs,
         last_prompt,
+        footer_background: 0,
     }
+}
+
+static CODEX_TRANSCRIPTS: Mutex<Option<HashMap<String, TranscriptSlot>>> = Mutex::new(None);
+
+fn codex_subagent_mtime(root_rollout: &Path, id: &str, since: i64, now: i64) -> Option<i64> {
+    let cached = CODEX_TRANSCRIPTS.lock().ok().and_then(|cache| {
+        cache.as_ref().and_then(|map| match map.get(id) {
+            Some(TranscriptSlot::Found(path)) => Some(Some(path.clone())),
+            Some(TranscriptSlot::Missing(at)) if now - at < TRANSCRIPT_RETRY_SECONDS => Some(None),
+            _ => None,
+        })
+    });
+    let path = match cached {
+        Some(path) => path,
+        None => {
+            // Codex stores rollouts by calendar date. Search the marker's day and neighbors,
+            // so a child spawned across midnight is still found without scanning all history.
+            let sessions = root_rollout.parent()?.parent()?.parent()?.parent()?;
+            let mut found = None;
+            for offset in [-86_400, 0, 86_400] {
+                let Some(day) = Local
+                    .timestamp_opt(since.saturating_add(offset), 0)
+                    .single()
+                else {
+                    continue;
+                };
+                let folder = sessions.join(day.format("%Y/%m/%d").to_string());
+                if let Ok(entries) = std::fs::read_dir(folder) {
+                    found = entries
+                        .flatten()
+                        .take(4096)
+                        .map(|entry| entry.path())
+                        .find(|path| {
+                            path.file_name().is_some_and(|name| {
+                                name.to_string_lossy().starts_with("rollout-")
+                                    && name.to_string_lossy().ends_with(&format!("-{id}.jsonl"))
+                            })
+                        });
+                }
+                if found.is_some() {
+                    break;
+                }
+            }
+            if let Ok(mut cache) = CODEX_TRANSCRIPTS.lock() {
+                let map = cache.get_or_insert_with(HashMap::new);
+                if map.len() > 1024 {
+                    map.clear();
+                }
+                map.insert(
+                    id.into(),
+                    match &found {
+                        Some(path) => TranscriptSlot::Found(path.clone()),
+                        None => TranscriptSlot::Missing(now),
+                    },
+                );
+            }
+            found
+        }
+    };
+    path.and_then(|path| modified_seconds(&path))
 }
 
 fn now_seconds() -> i64 {
@@ -1401,6 +1571,7 @@ async fn scan_windows() -> Result<ClaudeWindowsReport, String> {
     let now = now_seconds();
     let rows = parse_procs(&output);
     let processes = terminal_processes(&rows);
+    let direct_codex = crate::codex_owner::collect(&processes).await;
     let children = children_map(&rows);
     let dir = dirs::home_dir()
         .unwrap_or_default()
@@ -1417,14 +1588,25 @@ async fn scan_windows() -> Result<ClaudeWindowsReport, String> {
         if let Some(cwd) = cwd {
             cwds.insert(process.pid, cwd);
         }
-        files.insert(process.tty.clone(), read_window_files(&dir, process, now));
+        files.insert(
+            process.tty.clone(),
+            read_window_files_owned(&dir, process, direct_codex.get(&process.pid), now),
+        );
         trees.insert(process.pid, tree_facts(&rows, &children, process.pid, now));
     }
     // Read each Codex TUI's visible footer by tty. Hooks behind a shared app-server cannot
     // identify their originating terminal; a live screen supersedes stale hook state.
-    for (tty, state) in crate::codex_terminal::collect(&processes, now).await {
+    for (tty, reading) in crate::codex_terminal::collect(&processes, now).await {
         if let Some(own) = files.get_mut(&tty) {
-            own.state = Some(state);
+            own.footer_background = reading.background;
+            let hook_waiting = own.state.as_ref().is_some_and(|state| {
+                matches!(map_state(&state.state), STATE_APPROVAL | STATE_NEEDS_YOU)
+            });
+            // A current, visible busy/idle footer wins. Approval overlays hide the footer, so
+            // only then may a session-matched direct hook supply an actionable wait state.
+            if reading.state.state != "未识别" || !hook_waiting {
+                own.state = Some(reading.state);
+            }
         }
     }
     let shell_jobs = collect_shell_jobs(&trees, now).await;
@@ -1521,23 +1703,109 @@ mod tests {
     #[test]
     fn codex_does_not_inherit_claude_tty_files() {
         let dir = std::env::temp_dir().join(format!(
-            "ccquota-tty-isolation-{}-{}", std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+            "ccquota-tty-isolation-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir_all(dir.join("ttys999.子代理")).unwrap();
         std::fs::write(dir.join("ttys999.json"), r#"{"状态":"等你","时间":1}"#).unwrap();
         std::fs::write(dir.join("ttys999.最后一句"), "another window's prompt").unwrap();
         std::fs::write(dir.join("ttys999.子代理/agent-123"), "").unwrap();
         let mut process = ClaudeProcess {
-            pid: 999, tty: "ttys999".into(), started: 1,
-            args: "codex".into(), agent: AGENT_CODEX,
+            pid: 999,
+            tty: "ttys999".into(),
+            started: 1,
+            args: "codex".into(),
+            agent: AGENT_CODEX,
         };
-        assert_eq!(read_window_files(&dir, &process, now_seconds()), WindowFiles::default());
+        assert_eq!(
+            read_window_files(&dir, &process, now_seconds()),
+            WindowFiles::default()
+        );
         process.agent = AGENT_CLAUDE;
         let claude = read_window_files(&dir, &process, now_seconds());
         assert_eq!(claude.state.unwrap().state, "等你");
-        assert_eq!(claude.last_prompt.as_deref(), Some("another window's prompt"));
+        assert_eq!(
+            claude.last_prompt.as_deref(),
+            Some("another window's prompt")
+        );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn direct_codex_requires_current_session_and_scopes_subagent_markers() {
+        let dir = std::env::temp_dir().join(format!("ccquota-direct-hook-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("ttys009.子代理")).unwrap();
+        let started = parse_lstart(&["Tue", "Sep", "29", "15:35:06", "2026"]).unwrap();
+        let process = ClaudeProcess {
+            pid: 7577,
+            tty: "ttys009".into(),
+            started,
+            args: "codex --no-daemon".into(),
+            agent: AGENT_CODEX,
+        };
+        let owner = crate::codex_owner::DirectSession {
+            id: "current".into(),
+            rollout: dir.join("rollout-current.jsonl"),
+        };
+        let state = |session: &str, pid: u32| {
+            format!(
+            "{{\"tty\":\"ttys009\",\"状态\":\"空闲\",\"时间\":{},\"会话\":\"{session}\",\"codex_pid\":{pid},\"codex_birth\":\"Tue Sep 29 15:35:06 2026\"}}",
+            started + 10)
+        };
+        std::fs::write(dir.join("ttys009.json"), state("old", 7577)).unwrap();
+        std::fs::write(dir.join("ttys009.最后一句"), "old prompt").unwrap();
+        std::fs::write(
+            dir.join("ttys009.子代理/old"),
+            r#"{"parent_session_id":"old","agent_id":"old"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read_window_files_owned(&dir, &process, Some(&owner), now_seconds()),
+            WindowFiles::default()
+        );
+        std::fs::write(dir.join("ttys009.json"), state("current", 999)).unwrap();
+        assert_eq!(
+            read_window_files_owned(&dir, &process, Some(&owner), now_seconds()),
+            WindowFiles::default()
+        );
+        std::fs::write(dir.join("ttys009.json"), state("current", 7577)).unwrap();
+        // The producer clears unscoped text on a session change before publishing this state.
+        std::fs::remove_file(dir.join("ttys009.最后一句")).unwrap();
+        std::fs::write(
+            dir.join("ttys009.子代理/current"),
+            r#"{"parent_session_id":"current","agent_id":"current"}"#,
+        )
+        .unwrap();
+        let files = read_window_files_owned(&dir, &process, Some(&owner), now_seconds());
+        assert_eq!(files.state.unwrap().state, "空闲");
+        assert_eq!(files.subagents, 1);
+        assert_eq!(files.last_prompt, None);
+        assert_eq!(
+            read_window_files_owned(&dir, &process, None, now_seconds()),
+            WindowFiles::default()
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn codex_subagent_activity_uses_its_rollout_and_missing_log_stays_unmeasured() {
+        let now = now_seconds();
+        let day = Local.timestamp_opt(now, 0).single().unwrap();
+        let base = std::env::temp_dir().join(format!("ccquota-codex-agent-{}", std::process::id()));
+        let folder = base
+            .join("sessions")
+            .join(day.format("%Y/%m/%d").to_string());
+        std::fs::create_dir_all(&folder).unwrap();
+        let root = folder.join("rollout-root.jsonl");
+        let child = folder.join("rollout-child-agent-123.jsonl");
+        std::fs::write(&child, "activity\n").unwrap();
+        assert!(codex_subagent_mtime(&root, "agent-123", now, now).is_some());
+        assert_eq!(codex_subagent_mtime(&root, "missing-agent", now, now), None);
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     const START_LINE: &str = "Tue Sep 29 15:35:06 2026";
@@ -1577,7 +1845,9 @@ mod tests {
         assert!(!is_lead_args(
             "claude 按规矩开工：总指挥线。这是派来的单件活，只办转交单"
         ));
-        assert!(!is_lead_args("claude 按规矩开工：总指挥线。接力（工厂-总指挥-第3棒）"));
+        assert!(!is_lead_args(
+            "claude 按规矩开工：总指挥线。接力（工厂-总指挥-第3棒）"
+        ));
         assert!(!is_lead_args(
             "claude 按规矩开工：射箭线。你是小游戏工厂·总指挥派来的单件窗口"
         ));
@@ -1604,7 +1874,8 @@ mod tests {
             Some("线路")
         );
         assert_eq!(
-            name_from_args("claude 按规矩开工：拉线归位线。这是 总指挥 窗口派来的单件活").as_deref(),
+            name_from_args("claude 按规矩开工：拉线归位线。这是 总指挥 窗口派来的单件活")
+                .as_deref(),
             Some("拉线归位")
         );
         assert_eq!(
@@ -1741,11 +2012,17 @@ mod tests {
 
     #[test]
     fn codex_background_modes() {
-        assert!(!is_codex_background_mode("codex -m gpt-6.1-sol 检查app-server状态"));
-        assert!(!is_codex_background_mode("codex -m gpt-6.1-sol 帮我检查 codex exec 用法"));
+        assert!(!is_codex_background_mode(
+            "codex -m gpt-6.1-sol 检查app-server状态"
+        ));
+        assert!(!is_codex_background_mode(
+            "codex -m gpt-6.1-sol 帮我检查 codex exec 用法"
+        ));
         assert!(!is_codex_background_mode("codex --model exec 继续"));
         assert!(!is_codex_background_mode("codex -- exec"));
-        assert!(is_codex_background_mode("codex --model gpt-6.1-sol exec 任务"));
+        assert!(is_codex_background_mode(
+            "codex --model gpt-6.1-sol exec 任务"
+        ));
         assert!(is_codex_background_mode("/x/codex exec hi"));
         assert!(is_codex_background_mode("/x/codex e hi"));
         assert!(is_codex_background_mode(
@@ -1906,18 +2183,43 @@ mod tests {
 
     #[test]
     fn unknown_codex_screen_supersedes_background_and_gone_history() {
-        let p = ClaudeProcess { agent: AGENT_CODEX, ..process(9, "ttys009", 100) };
+        let p = ClaudeProcess {
+            agent: AGENT_CODEX,
+            ..process(9, "ttys009", 100)
+        };
         let mut files = HashMap::new();
-        files.insert("ttys009".into(), WindowFiles {
-            state: Some(StateFile { state: "未识别".into(), time: 200 }),
-            ..Default::default()
-        });
-        let jobs = HashMap::from([(9, vec![BgJob {
-            kind: TAG_CODEX, since: 150, last_active: Some(200), health: HEALTH_OK,
-        }])]);
+        files.insert(
+            "ttys009".into(),
+            WindowFiles {
+                state: Some(StateFile {
+                    state: "未识别".into(),
+                    time: 200,
+                }),
+                ..Default::default()
+            },
+        );
+        let jobs = HashMap::from([(
+            9,
+            vec![BgJob {
+                kind: TAG_CODEX,
+                since: 150,
+                last_active: Some(200),
+                health: HEALTH_OK,
+            }],
+        )]);
         let mut gone = GoneTracker::default();
         for (now, shells) in [(200, &jobs), (210, &HashMap::new()), (500, &HashMap::new())] {
-            let merged = merge_windows(&[p.clone()], &HashMap::new(), &HashMap::new(), &[], &files, &HashMap::new(), shells, &mut gone, now);
+            let merged = merge_windows(
+                &[p.clone()],
+                &HashMap::new(),
+                &HashMap::new(),
+                &[],
+                &files,
+                &HashMap::new(),
+                shells,
+                &mut gone,
+                now,
+            );
             assert_eq!(merged[0].state, STATE_UNKNOWN);
             assert_eq!(merged[0].since, None);
             assert_eq!(merged[0].bg_health, None);
@@ -2342,6 +2644,61 @@ mod tests {
     }
 
     #[test]
+    fn codex_footer_count_is_background_without_invented_health_or_jobs() {
+        let process = ClaudeProcess {
+            agent: AGENT_CODEX,
+            ..process(9, "ttys009", 100)
+        };
+        let mut files = HashMap::from([(
+            "ttys009".into(),
+            WindowFiles {
+                state: Some(StateFile {
+                    state: "空闲".into(),
+                    time: 200,
+                }),
+                footer_background: 2,
+                ..Default::default()
+            },
+        )]);
+        let mut gone = GoneTracker::default();
+        let merge = |files: &HashMap<String, WindowFiles>, gone: &mut GoneTracker, now| {
+            merge_windows(
+                &[process.clone()],
+                &HashMap::new(),
+                &HashMap::new(),
+                &[],
+                files,
+                &HashMap::new(),
+                &HashMap::new(),
+                gone,
+                now,
+            )
+            .remove(0)
+        };
+        let window = merge(&files, &mut gone, 210);
+        assert_eq!(
+            (
+                window.state,
+                window.background,
+                window.external,
+                window.bg_health
+            ),
+            (STATE_EXTERNAL, 2, Some(TAG_COMMAND), None)
+        );
+        assert!(window.jobs.is_empty());
+        files.get_mut("ttys009").unwrap().footer_background = 0;
+        let finished = merge(&files, &mut gone, 500);
+        assert_eq!((finished.state, finished.bg_health), (STATE_IDLE, None));
+        files.get_mut("ttys009").unwrap().state = Some(StateFile {
+            state: "干活".into(),
+            time: 600,
+        });
+        files.get_mut("ttys009").unwrap().footer_background = 1;
+        let working = merge(&files, &mut gone, 610);
+        assert_eq!((working.state, working.background), (STATE_WORKING, 1));
+    }
+
+    #[test]
     fn gone_appears_after_180s_and_clears_when_the_window_is_woken() {
         let mut gone = GoneTracker::default();
         let image = job(TAG_IMAGE, 900, HEALTH_OK);
@@ -2445,6 +2802,38 @@ mod tests {
             println!("{window:?}");
         }
         println!("{:?}", report.machine);
+    }
+
+    /// Read-only ownership check; prints IDs and state metadata, never prompts or transcripts.
+    #[test]
+    #[ignore]
+    fn live_direct_codex_evidence() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let output = run_bounded("/bin/ps", &["-axo", "pid=,ppid=,tty=,lstart=,comm=,args="])
+                .await
+                .unwrap();
+            let processes = terminal_processes(&parse_procs(&output));
+            let owners = crate::codex_owner::collect(&processes).await;
+            let dir = dirs::home_dir().unwrap().join(".claude/窗口状态");
+            for process in &processes {
+                if let Some(owner) = owners.get(&process.pid) {
+                    let files = read_window_files_owned(&dir, process, Some(owner), now_seconds());
+                    println!(
+                        "DIRECT pid={} tty={} session={} hook={:?} subagents={} prompt_known={}",
+                        process.pid,
+                        process.tty,
+                        owner.id,
+                        files.state.as_ref().map(|state| state.state.as_str()),
+                        files.subagents,
+                        files.last_prompt.is_some()
+                    );
+                }
+            }
+        });
     }
 
     #[test]
