@@ -91,7 +91,7 @@ export interface ButlerStatus {
 }
 
 /** One live Claude Code terminal from `get_claude_windows` (see src-tauri/src/claude_windows.rs). */
-export type ClaudeWindowState = "needsYou" | "approval" | "external" | "working" | "idle";
+export type ClaudeWindowState = "needsYou" | "approval" | "external" | "working" | "idle" | "unknown";
 
 /** What an "external" (后台) window waits on; 子代理/命令 = no more specific tag. */
 export type ExternalTag = "打包" | "建模" | "出图" | "Unity" | "Kimi" | "Codex" | "子代理" | "命令";

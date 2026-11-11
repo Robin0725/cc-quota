@@ -1,0 +1,315 @@
+//! Read-only, per-tty Codex TUI status. Shared app-server hooks have no terminal identity.
+//! Only the current visible footer is evidence; never search terminal scrollback or a daemon's
+//! ancestors. No activation, keystrokes, session RPCs, or user configuration changes.
+
+use crate::claude_windows::{valid_tty, ClaudeProcess, StateFile, AGENT_CODEX};
+use crate::machine::run_bounded;
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+const SCREEN_SCRIPT: &str = r#"if application "Terminal" is not running then return ""
+tell application "Terminal"
+  set resultText to ""
+  repeat with w in windows
+    repeat with t in tabs of w
+      if busy of t then
+        set screenText to (get «property pcnt» of (contents of t))
+        set resultText to resultText & (tty of t) & (ASCII character 31) & screenText & (ASCII character 30)
+      end if
+    end repeat
+  end repeat
+  return resultText
+end tell"#;
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ScreenState {
+    pub state: &'static str,
+    pub elapsed: Option<i64>,
+}
+
+/// Codex's footer owns the interrupt hint. Quoted output farther up the screen is not status.
+/// A missing/truncated footer, /help overlay, or an unknown layout supplies no evidence.
+pub(crate) fn screen_state(screen: &str) -> Option<ScreenState> {
+    let lines: Vec<&str> = screen.lines().map(str::trim).collect();
+    let prompt = lines.iter().rposition(|line| line.starts_with('›'))?;
+    let footer = &lines[prompt + 1..];
+    if !footer
+        .iter()
+        .any(|line| (line.contains("GPT-") || line.contains("gpt-")) && line.contains(" · "))
+        || !footer.iter().any(|line| line.contains("for shortcuts"))
+    {
+        return None;
+    }
+    // Only the footer's short status area immediately above the input can be active.
+    let status = &lines[prompt.saturating_sub(6)..prompt];
+    let current = status.iter().rev().find(|line| {
+        !line.is_empty()
+            && !line.starts_with("└ Tip:")
+            && !(line.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                && line.contains("background terminal")
+                && line.contains("/ps to view"))
+    });
+    if let Some(line) =
+        current.filter(|line| line.starts_with("• ") && line.contains("esc to interrupt)"))
+    {
+        let elapsed = line
+            .split_once(" (")
+            .and_then(|(_, rest)| rest.split_once(" • "))
+            .and_then(|(clock, _)| elapsed_seconds(clock));
+        return Some(ScreenState {
+            state: "干活",
+            elapsed,
+        });
+    }
+    if !current.is_some_and(|line| line.starts_with("Worked for ")) {
+        return None;
+    }
+    // Waiting for an approval has a different UI, hence no match here. Finished responses
+    // have the ordinary input footer. Keep an explicit final request visible as “等你”.
+    let previous_prompt = lines[..prompt]
+        .iter()
+        .rposition(|line| line.starts_with('›'));
+    let response = &lines[previous_prompt.map_or(0, |i| i + 1)..prompt];
+    let bell = response.iter().any(|line| line.starts_with("🔔"));
+    Some(ScreenState {
+        state: if bell { "等你" } else { "空闲" },
+        elapsed: None,
+    })
+}
+
+fn elapsed_seconds(clock: &str) -> Option<i64> {
+    let mut seconds = 0i64;
+    let mut any = false;
+    for part in clock.split_whitespace() {
+        let multiplier = match part.as_bytes().last()? {
+            b'h' => 3600,
+            b'm' => 60,
+            b's' => 1,
+            _ => return None,
+        };
+        let n: i64 = part[..part.len() - 1].parse().ok()?;
+        if n < 0 {
+            return None;
+        }
+        seconds = seconds.checked_add(n.checked_mul(multiplier)?)?;
+        any = true;
+    }
+    any.then_some(seconds)
+}
+
+pub(crate) fn parse_screens(output: &str) -> HashMap<String, ScreenState> {
+    let mut screens: HashMap<String, Vec<&str>> = HashMap::new();
+    for record in output.split('\u{1e}') {
+        let Some((tty, screen)) = record.split_once('\u{1f}') else {
+            continue;
+        };
+        let tty = tty.trim().strip_prefix("/dev/").unwrap_or(tty.trim());
+        if valid_tty(tty) {
+            screens.entry(tty.into()).or_default().push(screen);
+        }
+    }
+    screens
+        .into_iter()
+        .filter_map(|(tty, screens)| {
+            // Terminal can retain/reuse a tty on ended tabs. Duplicates are ambiguous.
+            (screens.len() == 1)
+                .then(|| screen_state(screens[0]))
+                .flatten()
+                .map(|state| (tty, state))
+        })
+        .collect()
+}
+
+#[derive(Default)]
+pub(crate) struct ScreenTracker {
+    entries: HashMap<(u32, i64), StateFile>,
+}
+
+impl ScreenTracker {
+    pub fn apply(
+        &mut self,
+        processes: &[ClaudeProcess],
+        screens: &HashMap<String, ScreenState>,
+        now: i64,
+    ) -> HashMap<String, StateFile> {
+        self.entries.retain(|&(pid, started), _| {
+            processes
+                .iter()
+                .any(|p| p.agent == AGENT_CODEX && p.pid == pid && p.started == started)
+        });
+        processes
+            .iter()
+            .filter(|p| p.agent == AGENT_CODEX)
+            .filter_map(|p| {
+                let unknown = ScreenState {
+                    state: "未识别",
+                    elapsed: None,
+                };
+                let screen = screens.get(&p.tty).unwrap_or(&unknown);
+                let entry = self
+                    .entries
+                    .entry((p.pid, p.started))
+                    .or_insert_with(|| StateFile {
+                        state: screen.state.into(),
+                        time: screen
+                            .elapsed
+                            .map_or(now, |n| now.saturating_sub(n))
+                            .max(p.started),
+                    });
+                if entry.state != screen.state {
+                    entry.state = screen.state.into();
+                    entry.time = screen
+                        .elapsed
+                        .map_or(now, |n| now.saturating_sub(n))
+                        .max(p.started);
+                } else if let Some(elapsed) = screen.elapsed {
+                    // A new turn can start between polls, without an observed idle sample.
+                    let candidate = now.saturating_sub(elapsed).max(p.started);
+                    if (entry.time - candidate).abs() > 2 {
+                        entry.time = candidate;
+                    }
+                }
+                Some((p.tty.clone(), entry.clone()))
+            })
+            .collect()
+    }
+}
+
+static TRACKER: Mutex<Option<ScreenTracker>> = Mutex::new(None);
+
+pub(crate) async fn collect(processes: &[ClaudeProcess], now: i64) -> HashMap<String, StateFile> {
+    if !processes.iter().any(|p| p.agent == AGENT_CODEX) {
+        return HashMap::new();
+    }
+    let output = run_bounded("/usr/bin/osascript", &["-e", SCREEN_SCRIPT])
+        .await
+        .unwrap_or_default();
+    let screens = parse_screens(&output);
+    TRACKER
+        .lock()
+        .ok()
+        .map(|mut tracker| {
+            tracker
+                .get_or_insert_with(ScreenTracker::default)
+                .apply(processes, &screens, now)
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn screen(body: &str) -> String {
+        format!("{body}\n\n› Ask Codex to do anything\n\n GPT-6.1-Sol high · ~/Documents/工具间 · Main [default]\n ← for agents · ? for shortcuts\n")
+    }
+    fn process(pid: u32, tty: &str, started: i64) -> ClaudeProcess {
+        ClaudeProcess {
+            pid,
+            tty: tty.into(),
+            started,
+            args: "codex".into(),
+            agent: AGENT_CODEX,
+        }
+    }
+
+    /// Parser metadata only; never prints terminal text, prompts or conversation contents.
+    #[test]
+    #[ignore]
+    fn live_footer_metadata() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let output = runtime.block_on(run_bounded("/usr/bin/osascript", &["-e", SCREEN_SCRIPT])).unwrap_or_default();
+        for record in output.split('\u{1e}') {
+            let Some((tty, text)) = record.split_once('\u{1f}') else { continue; };
+            let lines: Vec<_> = text.lines().map(str::trim).collect();
+            let Some(prompt) = lines.iter().rposition(|line| line.starts_with('›')) else { continue; };
+            let statuses: Vec<_> = lines[..prompt].iter().rev().take(12).map(|line| (
+                line.is_empty(), line.starts_with("• "), line.contains("Working"),
+                line.contains("esc to interrupt"), line.starts_with("Worked for "),
+                line.starts_with("└ Tip:"), line.contains("background terminal"),
+                line.chars().next().map(|c| c as u32),
+            )).collect();
+            println!("FOOTER_META {tty} {statuses:?} parsed={:?}", screen_state(text));
+        }
+    }
+
+    #[test]
+    fn current_busy_footer_and_finished_response() {
+        assert_eq!(screen_state(&screen("• Working (10m 53s • esc to interrupt) · 1 background terminal running\n └ Tip: use /hooks")), Some(ScreenState { state: "干活", elapsed: Some(653) }));
+        assert_eq!(screen_state(&screen("• 完成。\n\n Worked for 7m 12s • 3:23 AM\n\n 2 background terminals running · /ps to view")), Some(ScreenState { state: "空闲", elapsed: None }));
+        assert_eq!(screen_state(&screen("• Working (5s • esc to interrupt)\n 1 background terminal running · /ps to view · /stop to close")).unwrap().state, "干活");
+        assert_eq!(elapsed_seconds("1h 2m 3s"), Some(3723));
+        assert_eq!(elapsed_seconds("-1s"), None);
+    }
+
+    #[test]
+    fn quoted_historical_footer_does_not_make_idle_window_busy() {
+        let text = screen("› 上次为什么卡住\n• Working (2m 15s • esc to interrupt)\n old line\n old line\n old line\n old line\n old line\n• 已查完。\n Worked for 3m • 3:23 AM");
+        assert_eq!(screen_state(&text).unwrap().state, "空闲");
+        assert!(screen_state("• Working (2m • esc to interrupt)").is_none());
+        assert!(screen_state("› /help\n GPT-6 high · ~/project").is_none());
+        assert!(screen_state(&screen(
+            "Worked for 1m • 3:23 AM\nWould you like to run this command?\n 1. Yes\n 2. No"
+        ))
+        .is_none());
+        assert!(screen_state(&screen(
+            "Would you like to run this command?\n  1. Yes\n  2. No"
+        ))
+        .is_none());
+        assert!(screen_state(&screen(
+            "• Working (2m • esc to interrupt)\n• New assistant output"
+        ))
+        .is_none());
+    }
+
+    #[test]
+    fn final_request_and_next_user_turn() {
+        assert_eq!(
+            screen_state(&screen(
+                "› 开工\n• 请验收\n 🔔 要你：验收\n Worked for 1m • 3:23 AM"
+            ))
+            .unwrap()
+            .state,
+            "等你"
+        );
+        assert_eq!(
+            screen_state(&screen(
+                "🔔 要你：验收\n› 好了\n• 已接回。\n Worked for 1m • 3:23 AM"
+            ))
+            .unwrap()
+            .state,
+            "空闲"
+        );
+    }
+
+    #[test]
+    fn shared_daemon_two_ttys_are_independent_and_duplicates_rejected() {
+        let working = screen("• Working (5s • esc to interrupt)");
+        let idle = screen("• 已完成。\n Worked for 5s • 3:23 AM");
+        let output = format!("/dev/ttys001\x1f{working}\x1e/dev/ttys002\x1f{idle}\x1e");
+        let parsed = parse_screens(&output);
+        assert_eq!(parsed["ttys001"].state, "干活");
+        assert_eq!(parsed["ttys002"].state, "空闲");
+        assert!(
+            parse_screens(&(output.clone() + &format!("/dev/ttys001\x1f{idle}\x1e")))
+                .get("ttys001")
+                .is_none()
+        );
+        let mut tracker = ScreenTracker::default();
+        let processes = vec![process(10, "ttys001", 100), process(20, "ttys002", 100)];
+        let files = tracker.apply(&processes, &parsed, 200);
+        assert_eq!(files["ttys001"].time, 195);
+        assert_eq!(tracker.apply(&processes, &parsed, 202)["ttys002"].time, 200);
+        let replacement = vec![process(30, "ttys002", 210)];
+        assert_eq!(
+            tracker.apply(&replacement, &parsed, 220)["ttys002"].time,
+            220
+        );
+        assert_eq!(tracker.entries.len(), 1);
+        let missing = tracker.apply(&replacement, &HashMap::new(), 230);
+        assert_eq!(missing["ttys002"].state, "未识别");
+        let restored = tracker.apply(&replacement, &parsed, 240);
+        assert_eq!(restored["ttys002"].state, "空闲");
+        assert_eq!(restored["ttys002"].time, 240);
+    }
+}

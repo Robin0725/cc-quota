@@ -1,5 +1,6 @@
 mod away;
 mod claude_windows;
+mod codex_terminal;
 mod dock;
 mod edge;
 mod expiry;

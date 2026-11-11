@@ -34,8 +34,8 @@ export function isBgAlert(item: ClaudeWindow): boolean {
 }
 
 /** Order (user 10-16): waiting on you, background lost, background silent, permission prompts, idle (free to take a job), healthy background, plain work last. */
-const KIND_RANK: Record<WindowKind, number> = { needsYou: 0, bgGone: 1, bgQuiet: 2, approval: 3, idle: 4, external: 5, working: 6 };
-export const STATE_ORDER: ClaudeWindowState[] = ["needsYou", "approval", "external", "working", "idle"];
+const KIND_RANK: Record<WindowKind, number> = { needsYou: 0, bgGone: 1, bgQuiet: 2, approval: 3, unknown: 4, idle: 5, external: 6, working: 7 };
+export const STATE_ORDER: ClaudeWindowState[] = ["needsYou", "approval", "external", "working", "unknown", "idle"];
 
 /** The header / summary bucket of a window: silent or lost background counts as "needs you". */
 export function summaryState(item: ClaudeWindow): ClaudeWindowState {
@@ -107,7 +107,7 @@ export const DURATION_AMBER_MINUTES = 60;
 
 /** States whose rows get the duration tint and text; idle shows neither. */
 export function showsDuration(state: ClaudeWindowState): boolean {
-  return state !== "idle";
+  return state !== "idle" && state !== "unknown";
 }
 
 /** 0 = no tint, 1..DURATION_TIERS.length = deeper and deeper. */

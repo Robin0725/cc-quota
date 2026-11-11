@@ -5,7 +5,9 @@
 //! - `<tty>.子代理/`: one file per running subagent (created on SubagentStart, removed on Stop);
 //! - `<tty>.最后一句`: the user's last instruction, plain text.
 //!
-//! This module only reads those files; it never writes under `~/.claude`.
+//! Codex also reads each live Terminal tab's visible footer by tty: shared app-server hooks
+//! cannot identify their originating terminal. An unreadable/unknown footer is “unknown”.
+//! This module only reads; it never writes under `~/.claude` or controls a Codex session.
 //!
 //! The live set comes from `ps`, not from the files: a file whose tty has no live `claude` is
 //! ignored, and a file older than the process on its tty (a previous session's leftovers) is
@@ -52,7 +54,8 @@ pub struct ClaudeProcess {
 }
 
 /// Which CLI a window runs. Codex interactive sessions write the same `窗口状态/<tty>.json`
-/// through their own hook (`~/.codex/hooks.json` → `codex钩子.sh`).
+/// through their own hook (`~/.codex/hooks.json` → `codex钩子.sh`). The live TUI footer
+/// supersedes that hook state, since shared app-server hooks lack terminal identity.
 pub const AGENT_CLAUDE: &str = "claude";
 pub const AGENT_CODEX: &str = "codex";
 
@@ -62,6 +65,7 @@ pub const STATE_APPROVAL: &str = "approval";
 pub const STATE_EXTERNAL: &str = "external";
 pub const STATE_WORKING: &str = "working";
 pub const STATE_IDLE: &str = "idle";
+pub const STATE_UNKNOWN: &str = "unknown";
 
 /// 后台 detail tags, most specific first (the order decides which one a window shows).
 pub const TAG_BUILD: &str = "打包";
@@ -126,7 +130,7 @@ pub struct ClaudeWindow {
     /// "claude" | "codex"
     pub agent: &'static str,
     pub name: String,
-    /// "needsYou" | "approval" | "external" | "working" | "idle"
+    /// "needsYou" | "approval" | "external" | "working" | "idle" | "unknown"
     pub state: &'static str,
     /// Unix seconds the current state began; `None` when idle was only inferred.
     pub since: Option<i64>,
@@ -203,6 +207,7 @@ pub fn map_state(value: &str) -> &'static str {
         "等你" => STATE_NEEDS_YOU,
         "等批准" => STATE_APPROVAL,
         "干活" => STATE_WORKING,
+        "未识别" => STATE_UNKNOWN,
         _ => STATE_IDLE,
     }
 }
@@ -1008,7 +1013,7 @@ pub fn merge_windows(
                 .iter()
                 .map(|job| job.kind)
                 .min_by_key(|kind| tag_rank(kind));
-            let hook_time = fresh.map(|file| file.time);
+            let hook_time = fresh.filter(|_| hook_state != STATE_UNKNOWN).map(|file| file.time);
             let gone_at = gone.step(
                 &process.tty,
                 process.pid,
@@ -1018,7 +1023,10 @@ pub fn merge_windows(
                 hook_time.unwrap_or(0),
                 now,
             );
-            let (state, since, external, bg_health) = if background {
+            let (state, since, external, bg_health) = if hook_state == STATE_UNKNOWN {
+                jobs.clear();
+                (STATE_UNKNOWN, None, None, None)
+            } else if background {
                 let health = if jobs.iter().any(|job| job.health == HEALTH_QUIET) {
                     HEALTH_QUIET
                 } else {
@@ -1391,6 +1399,13 @@ async fn scan_windows() -> Result<ClaudeWindowsReport, String> {
         }
         files.insert(process.tty.clone(), read_window_files(&dir, process, now));
         trees.insert(process.pid, tree_facts(&rows, &children, process.pid, now));
+    }
+    // Read each Codex TUI's visible footer by tty. Hooks behind a shared app-server cannot
+    // identify their originating terminal; a live screen supersedes stale hook state.
+    for (tty, state) in crate::codex_terminal::collect(&processes, now).await {
+        if let Some(own) = files.get_mut(&tty) {
+            own.state = Some(state);
+        }
     }
     let shell_jobs = collect_shell_jobs(&trees, now).await;
     let windows = {
@@ -1840,6 +1855,27 @@ mod tests {
             trim_prompt("<task-notification> <task-id>ab3</task-id>"),
             None
         );
+    }
+
+    #[test]
+    fn unknown_codex_screen_supersedes_background_and_gone_history() {
+        let p = ClaudeProcess { agent: AGENT_CODEX, ..process(9, "ttys009", 100) };
+        let mut files = HashMap::new();
+        files.insert("ttys009".into(), WindowFiles {
+            state: Some(StateFile { state: "未识别".into(), time: 200 }),
+            ..Default::default()
+        });
+        let jobs = HashMap::from([(9, vec![BgJob {
+            kind: TAG_CODEX, since: 150, last_active: Some(200), health: HEALTH_OK,
+        }])]);
+        let mut gone = GoneTracker::default();
+        for (now, shells) in [(200, &jobs), (210, &HashMap::new()), (500, &HashMap::new())] {
+            let merged = merge_windows(&[p.clone()], &HashMap::new(), &HashMap::new(), &[], &files, &HashMap::new(), shells, &mut gone, now);
+            assert_eq!(merged[0].state, STATE_UNKNOWN);
+            assert_eq!(merged[0].since, None);
+            assert_eq!(merged[0].bg_health, None);
+            assert!(merged[0].jobs.is_empty());
+        }
     }
 
     #[test]

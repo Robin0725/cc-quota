@@ -218,3 +218,12 @@ describe("run-time emphasis", () => {
     expect(nextEdgeMode("window")).toBe("slide");
   });
 });
+
+it("keeps an unrecognised Codex visible without idle folding or a duration", () => {
+  const unknown = win("ttys050", "unknown", null, "工具间", { agent: "codex" });
+  expect(stateText(unknown, "zh-CN")).toBe("未识别");
+  expect(stateText(unknown, "en")).toBe("unknown");
+  expect(windowsSummary([unknown], "zh-CN")).toBe("未识别 1");
+  expect(listRowCount([unknown], false)).toBe(1);
+  expect(durationTier("unknown", now - 9000, now)).toBe(0);
+});
