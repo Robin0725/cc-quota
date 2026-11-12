@@ -115,24 +115,41 @@ fn strip_one_queued_question<'a, 'b>(status: &'a [&'b str]) -> &'a [&'b str] {
 
 /// After a completed turn, Codex can append its own Recap and Next block above the composer.
 /// Strip only a complete block directly following Worked for; arbitrary reply text stays put.
-fn strip_completed_recap<'a, 'b>(status: &'a [&'b str]) -> &'a [&'b str] {
+fn strip_completed_recap<'a, 'b>(status: &'a [&'b str], raw_status: &[&str]) -> &'a [&'b str] {
     let end = status
         .iter()
         .rposition(|line| !line.is_empty())
         .map_or(0, |i| i + 1);
-    if end < 3 || !status[end - 1].starts_with("Next: ")
-        || status[end - 1].len() == "Next: ".len()
-    {
+    let Some(next) = status[..end]
+        .iter()
+        .rposition(|line| line.starts_with("Next: ")) else {
+            return status;
+        };
+    // Native wrapping indents continuation lines. A separate unindented response after Next
+    // must not be swallowed, and a clipped or unusually long block supplies no state evidence.
+    if end < 3
+        || status[next].len() == "Next: ".len()
+        || end - next > 3
+        || !status[next + 1..end].iter().enumerate().all(|(offset, line)| {
+            raw_status[next + 1 + offset].starts_with("  ")
+                && !line.is_empty()
+                && !line.starts_with('›')
+                && !line.starts_with("• ")
+                && !line.starts_with("◦ ")
+                && !line.starts_with("Worked for ")
+                && !line.starts_with("↳ Recap: ")
+                && !line.starts_with("Next: ")
+        }) {
         return status;
     }
-    let Some(recap) = status[..end - 1]
+    let Some(recap) = status[..next]
         .iter()
         .rposition(|line| line.starts_with("↳ Recap: "))
     else {
         return status;
     };
     if status[recap].len() == "↳ Recap: ".len()
-        || !status[recap + 1..end - 1].iter().all(|line| {
+        || !status[recap + 1..next].iter().all(|line| {
             !line.is_empty()
                 && !line.starts_with('›')
                 && !line.starts_with("• ")
@@ -163,7 +180,8 @@ pub(crate) fn screen_state(screen: &str) -> Option<ScreenState> {
             background: 0,
         });
     }
-    let lines: Vec<&str> = screen.lines().map(str::trim).collect();
+    let raw_lines: Vec<&str> = screen.lines().collect();
+    let lines: Vec<&str> = raw_lines.iter().map(|line| line.trim()).collect();
     let prompt = lines.iter().rposition(|line| line.starts_with('›'))?;
     let footer = &lines[prompt + 1..];
     // The shortcut hint can be absent while a warning count remains visible. The composer
@@ -182,8 +200,9 @@ pub(crate) fn screen_state(screen: &str) -> Option<ScreenState> {
         return None;
     }
     // Only the footer's short status area immediately above the input can be active.
-    let status = strip_one_queued_question(&lines[prompt.saturating_sub(12)..prompt]);
-    let status = strip_completed_recap(status);
+    let start = prompt.saturating_sub(12);
+    let status = strip_one_queued_question(&lines[start..prompt]);
+    let status = strip_completed_recap(status, &raw_lines[start..start + status.len()]);
     // The tip is a footer decoration and may wrap onto several plain lines.
     // Ignore its whole suffix, while keeping the status immediately before it.
     let tip = status
@@ -611,6 +630,19 @@ mod tests {
         assert!(screen_state(&screen(&body.replace("保持不动。", "› 新指令\n保持不动。"))).is_none());
         assert!(screen_state(&screen(&(body.to_owned() + "\n另一段正文"))).is_none());
         assert!(screen_state(&screen(&body.replace("保持不动。", "• 另一条状态\n保持不动。"))).is_none());
+    }
+
+    #[test]
+    fn native_next_wrap_after_recap_keeps_current_finished_state() {
+        // tty000, 11-12: the native Next decoration wraps one indented line before composer.
+        let body = "• 已处理完当前回合。\n\nWorked for 2m 7s • 11:49 AM\n\n↳ Recap: 当前事项已汇总，后续事项仍需处理。\n延续这一段摘要。\nNext: 按现有顺序推进后续事项，完成后再交独立复核。\n  先核对上一轮结果。";
+        assert_eq!(screen_state(&screen(body)).unwrap().state, "空闲");
+        assert!(screen_state(&screen(&body.replace("  先核对", "先核对"))).is_none());
+        assert!(screen_state(&screen(&body.replace("  先核对", "\n  先核对"))).is_none());
+        assert!(screen_state(&screen(&body.replace("  先核对", "  • Working (5s • esc to interrupt)\n  先核对"))).is_none());
+        assert!(screen_state(&screen(&body.replace("  先核对", "  › 新指令\n  先核对"))).is_none());
+        assert!(screen_state(&screen(&body.replace("Next: 按现有顺序推进后续事项，完成后再交独立复核。", ""))).is_none());
+        assert!(screen_state(&screen(&body.replace("Next: 按现有顺序推进后续事项，完成后再交独立复核。", "Next: "))).is_none());
     }
 
     #[test]
