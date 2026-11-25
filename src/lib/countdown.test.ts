@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dailyQuota, endOfLocalDay, formatBalance, formatCountdown, shownRelays, subscriptionLine, subscriptionState, windowCountdown } from "./countdown";
+import { dailyQuota, endOfLocalDay, formatBalance, formatCountdown, geminiView, shownRelays, subscriptionLine, subscriptionState, windowCountdown } from "./countdown";
 import type { RelaySnapshot } from "../types";
 
 // Local-time construction keeps these independent of the machine's time zone.
@@ -89,5 +89,30 @@ describe("relays", () => {
     expect(dailyQuota({ remaining: 0, limit: 300, unit: "USD", resetsAt: reset }, now)).toEqual({ amount: "$0.00", limit: "$300", reset: "明天01:00重置", empty: true });
     expect(dailyQuota({ remaining: 283.877, limit: 300, unit: "USD", resetsAt: null }, now)?.reset).toBeNull();
     expect(dailyQuota(null, now)).toBeNull();
+  });
+});
+
+describe("geminiView", () => {
+  const base = { balance: 7.8, monthSpent: 2.184, lowThreshold: 3, low: false, reason: null, status: "ok" as const, updatedAt: "2026-11-24T00:00:00Z" };
+
+  it("hides the row without data", () => {
+    expect(geminiView(null)).toBeNull();
+    expect(geminiView(undefined)).toBeNull();
+  });
+
+  it("shows balance (estimated) and month spend", () => {
+    const view = geminiView(base);
+    expect(view).toMatchObject({ balance: "$7.80（估）", month: "$2.18", low: false, stale: false, title: undefined });
+  });
+
+  it("marks a low balance and explains the threshold", () => {
+    const view = geminiView({ ...base, balance: 2.5, low: true });
+    expect(view?.low).toBe(true);
+    expect(view?.title).toContain("$3.00");
+  });
+
+  it("shows a dash and the reason when numbers are unknown", () => {
+    const view = geminiView({ ...base, balance: null, monthSpent: null, reason: "没填充值总额", status: "stale" });
+    expect(view).toMatchObject({ balance: "—", month: "—", low: false, stale: true, title: "没填充值总额" });
   });
 });

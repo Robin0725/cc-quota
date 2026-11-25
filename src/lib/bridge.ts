@@ -1,5 +1,5 @@
 import { mockBoard } from "./board";
-import type { BgJob, BoardActionResult, BoardResult, ButlerStatus, ClaudeWindow, ClaudeWindowsReport, FocusTabResult, MachineStatus, ManualSub, ProviderDescriptorDto, ProviderId, ProviderSnapshot, QuotaExtras, WidgetPreferences } from "../types";
+import type { BgJob, BoardActionResult, BoardResult, ButlerStatus, ClaudeWindow, ClaudeWindowsReport, FocusTabResult, GeminiBalance, MachineStatus, ManualSub, ProviderDescriptorDto, ProviderId, ProviderSnapshot, QuotaExtras, WidgetPreferences } from "../types";
 
 const defaultPreferences: WidgetPreferences = { locked: false, alwaysOnTop: true, widgetVisible: false, pinnedProvider: null, autoRotateSeconds: 12, language: "zh-CN" };
 /** The orb's own square (orb + margin). Mutable: the orb has three sizes; see `setOrbBox`. */
@@ -686,6 +686,17 @@ export const mockQuotaExtras = (now = Date.now()): QuotaExtras => ({
     "claude-relay": { expiresAt: new Date(now + 6.3 * 86_400_000).toISOString(), source: "auto" },
     "codex-relay": { expiresAt: new Date(now + 2.4 * 86_400_000).toISOString(), source: "auto" },
   },
+});
+
+/** Browser stand-in for the Gemini row: `ok`, `low` (red balance) or `unknown` (dash + reason). */
+export const mockGemini = (kind: "ok" | "low" | "unknown" = "ok", now = Date.now()): GeminiBalance => ({
+  balance: kind === "unknown" ? null : kind === "low" ? 2.31 : 7.82,
+  monthSpent: kind === "unknown" ? null : 2.18,
+  lowThreshold: 3,
+  low: kind === "low",
+  reason: kind === "unknown" ? "没填充值总额（gemini.py 配置 --充值总额 N）" : null,
+  status: "ok",
+  updatedAt: new Date(now).toISOString(),
 });
 
 export async function fetchQuotaExtras(): Promise<QuotaExtras> {

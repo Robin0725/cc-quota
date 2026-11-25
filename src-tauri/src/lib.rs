@@ -1,16 +1,17 @@
 mod away;
+mod board;
+mod butler;
 mod claude_windows;
-mod codex_terminal;
 mod codex_owner;
+mod codex_terminal;
 mod dock;
 mod edge;
 mod expiry;
 mod focus;
+mod gemini_balance;
 mod hit_test;
 mod inbox_quota;
 mod launch;
-mod board;
-mod butler;
 mod machine;
 mod manual_subs;
 mod models;
@@ -1664,13 +1665,18 @@ async fn fetch_snapshots_for_app(app: &AppHandle, force: bool) -> Vec<ProviderSn
 
     // Relays ride along on the official rounds but throttle themselves (see relay.rs), so they
     // are never asked more often than the official providers.
-    let (incoming, relays_refreshed) = tokio::join!(
+    let (incoming, (relays_refreshed, gemini_refreshed)) = tokio::join!(
         futures_util::future::join_all(
             providers::active()
                 .into_iter()
                 .map(|adapter| fetch_within_budget(adapter, &state.client)),
         ),
-        relay::refresh_if_due(&state.client),
+        async {
+            tokio::join!(
+                relay::refresh_if_due(&state.client),
+                gemini_balance::refresh_if_due()
+            )
+        },
     );
     let current = state
         .snapshot_cache
@@ -1688,7 +1694,7 @@ async fn fetch_snapshots_for_app(app: &AppHandle, force: bool) -> Vec<ProviderSn
     let _ = app.emit_to(edge::EDGE_LABEL, "snapshots-changed", values.clone());
     // Phone mirror for the away-inbox (percentages and reset times only, see inbox_quota.rs).
     inbox_quota::mirror(&values);
-    if relays_refreshed {
+    if relays_refreshed || gemini_refreshed {
         emit_quota_extras(app);
     }
     drop(guard);
@@ -1718,6 +1724,8 @@ fn get_cached_snapshots(state: State<'_, AppState>) -> Vec<ProviderSnapshot> {
 struct QuotaExtras {
     relays: Vec<relay::RelaySnapshot>,
     expiry: std::collections::BTreeMap<String, expiry::ExpiryInfo>,
+    /// Gemini (opencode) balance row; `None` hides it. Not a relay, not exported to the phone.
+    gemini: Option<gemini_balance::GeminiBalance>,
 }
 
 fn quota_extras() -> QuotaExtras {
@@ -1741,6 +1749,7 @@ fn quota_extras() -> QuotaExtras {
     QuotaExtras {
         relays,
         expiry: map,
+        gemini: gemini_balance::cached(),
     }
 }
 
@@ -1756,9 +1765,15 @@ async fn get_quota_extras(app: AppHandle) -> Result<QuotaExtras, String> {
     // First call after launch may arrive before the first round; read the relays once then.
     if relay::cached().is_empty() {
         let client = app.state::<AppState>().client.clone();
-        if relay::refresh_if_due(&client).await {
+        let (relays, gemini) = tokio::join!(
+            relay::refresh_if_due(&client),
+            gemini_balance::refresh_if_due()
+        );
+        if relays || gemini {
             emit_quota_extras(&app);
         }
+    } else if gemini_balance::refresh_if_due().await {
+        emit_quota_extras(&app);
     }
     Ok(quota_extras())
 }

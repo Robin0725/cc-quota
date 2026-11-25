@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { ExpiryInfo, Language, RelayBalance, RelayDaily, RelaySnapshot, UsageWindow } from "../types";
+import type { ExpiryInfo, GeminiBalance, Language, RelayBalance, RelayDaily, RelaySnapshot, UsageWindow } from "../types";
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -76,6 +76,31 @@ export function formatBalance(balance: RelayBalance | null | undefined): string 
   if (unit === "USD" || unit === "") return `$${amount}`;
   if (unit === "CNY" || unit === "RMB") return `¥${amount}`;
   return `${amount} ${balance.unit}`;
+}
+
+export interface GeminiView {
+  balance: string;
+  month: string;
+  low: boolean;
+  stale: boolean;
+  title: string | undefined;
+}
+
+const usd = (value: number | null | undefined) => (value === null || value === undefined || !Number.isFinite(value) ? "—" : `$${value.toFixed(2)}`);
+
+/** Text for the Gemini row: unknown numbers become a dash, and the helper's reason becomes the tooltip. */
+export function geminiView(gemini: GeminiBalance | null | undefined, language: Language = "zh-CN"): GeminiView | null {
+  if (!gemini) return null;
+  const en = language === "en";
+  const low = gemini.low && gemini.balance !== null;
+  const lowNote = low && gemini.lowThreshold !== null ? (en ? `Below the ${usd(gemini.lowThreshold)} threshold` : `低于 ${usd(gemini.lowThreshold)} 阈值`) : null;
+  return {
+    balance: gemini.balance === null ? "—" : `${usd(gemini.balance)}${en ? " est." : "（估）"}`,
+    month: usd(gemini.monthSpent),
+    low,
+    stale: gemini.status !== "ok",
+    title: [gemini.reason, lowNote].filter(Boolean).join(" · ") || undefined,
+  };
 }
 
 /**

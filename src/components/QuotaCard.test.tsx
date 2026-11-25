@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProviderSnapshot } from "../types";
 import { QuotaDetails, QuotaOrb, relaySectionHeight, RELAY_ROW_HEIGHT } from "./QuotaCard";
-import { mockQuotaExtras } from "../lib/bridge";
+import { mockQuotaExtras, mockGemini } from "../lib/bridge";
 
 if (!window.PointerEvent) {
   window.PointerEvent = MouseEvent as typeof PointerEvent;
@@ -507,6 +507,7 @@ describe("this Mac status", () => {
       expect(relaySectionHeight(null)).toBe(0);
       const extras = mockQuotaExtras(fixedNow.getTime());
       expect(relaySectionHeight(extras, fixedNow)).toBe(24 + 2 * RELAY_ROW_HEIGHT);
+      expect(relaySectionHeight({ ...extras, gemini: mockGemini() }, fixedNow)).toBe(24 + 3 * RELAY_ROW_HEIGHT);
       expect(relaySectionHeight({ ...extras, relays: extras.relays.map((item) => ({ ...item, status: "not_configured" as const })) })).toBe(0);
     });
   });

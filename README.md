@@ -18,6 +18,10 @@ This project is an MIT-licensed adaptation of [change-42-yhmm/quota-float](https
 
 Created and maintained by [Robin0725](https://github.com/Robin0725) (Robin). See [AUTHORS.md](AUTHORS.md) for attribution details.
 
+## CC Quota 0.5.15 highlights
+
+- Adds a Gemini (opencode) row to the sidebar quota block and the expanded widget: estimated balance and this month's spend, red when the balance falls under the low-balance threshold, a dash with the reason on hover when it cannot be read. It is refreshed at most every 10 minutes and stays out of the menu bar capsules.
+
 ## CC Quota 0.5.14 highlights
 
 - Keeps the menu bar capsules alive when the floating widget is hidden by deferring native menu replacement until the active macOS menu event has finished.

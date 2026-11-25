@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { EdgePanel } from "./EdgePanel";
-import { mockMachineStatus, mockMachineStatusAlert, mockBackgroundWindows, mockClaudeWindows, mockClaudeWindowsReport, mockProjectWindowsReport, mockProviderDescriptors, mockProviderSnapshots, mockQuotaExtras } from "../lib/bridge";
+import { mockMachineStatus, mockMachineStatusAlert, mockBackgroundWindows, mockClaudeWindows, mockClaudeWindowsReport, mockProjectWindowsReport, mockProviderDescriptors, mockProviderSnapshots, mockQuotaExtras, mockGemini } from "../lib/bridge";
 
 const now = 1_790_000_000;
 
@@ -224,6 +224,25 @@ describe("EdgePanel sidebar controls", () => {
     expect(rows[0].querySelector(".sub-chip svg")).not.toBeNull();
     expect(rows[3].querySelector(".eq-balance")?.textContent).toBe("$35.42");
     expect(rows[4].querySelector(".sub-chip")?.className).toContain("sub-chip--critical");
+  });
+
+  it("adds a Gemini row: estimated balance, month spend, red when low, dash with the reason when unknown", () => {
+    const fixed = new Date();
+    const render3 = (kind: "ok" | "low" | "unknown") => {
+      const quota = { snapshots: mockProviderSnapshots(), extras: { ...mockQuotaExtras(fixed.getTime()), gemini: mockGemini(kind) }, descriptors: mockProviderDescriptors(), now: fixed };
+      return render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now, quota, quotaOpen: true }} />).container.querySelector(".eq-row--gemini") as HTMLElement;
+    };
+    const ok = render3("ok");
+    expect(ok.querySelector("strong")?.textContent).toBe("Gemini");
+    expect(ok.querySelector(".eq-balance")?.textContent).toBe("$7.82（估）");
+    expect(ok.querySelector("small")?.textContent).toBe("本月 $2.18");
+    expect(ok.querySelector(".eq-pct--critical")).toBeNull();
+    cleanup();
+    expect(render3("low").querySelector(".eq-balance")?.className).toContain("eq-pct--critical");
+    cleanup();
+    const unknown = render3("unknown");
+    expect(unknown.querySelector(".eq-balance")?.textContent).toBe("—");
+    expect(unknown.getAttribute("title")).toContain("没填充值总额");
   });
 
   it("keeps an official source without a reading, so its subscription date stays reachable", () => {

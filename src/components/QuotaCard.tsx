@@ -3,7 +3,7 @@ import { clampPercent, hoursUntilReset, preferredWindow, quotaTier, RESET_DOT_CO
 import { copy, normalizeLanguage } from "../lib/i18n";
 import type { CSSProperties } from "react";
 import type { Language, MachineStatus, ProviderDescriptorDto, ProviderSnapshot, QuotaExtras, RelaySnapshot } from "../types";
-import { dailyQuota, formatBalance, shownRelays, useMinuteNow, windowCountdown } from "../lib/countdown";
+import { dailyQuota, formatBalance, geminiView, shownRelays, useMinuteNow, windowCountdown } from "../lib/countdown";
 import { ExpiryPicker, SubscriptionChip } from "./Subscription";
 import { dangerHeightPercent, dangerTier, diskDanger, memoryDanger, orbMachineSummary, type OrbBadge } from "../lib/machine";
 import { MachineCard } from "./MachineCard";
@@ -51,7 +51,7 @@ export const RELAY_ROW_HEIGHT = 22;
 const RELAY_CARD_CHROME = 8 + 14 + 2; // margin-top + vertical padding + borders
 
 export function relaySectionHeight(extras: QuotaExtras | null | undefined, now: Date = new Date()): number {
-  const count = shownRelays(extras?.relays, extras?.expiry, now).length;
+  const count = shownRelays(extras?.relays, extras?.expiry, now).length + (extras?.gemini ? 1 : 0);
   return count === 0 ? 0 : RELAY_CARD_CHROME + count * RELAY_ROW_HEIGHT;
 }
 
@@ -63,6 +63,7 @@ function RelayCard({ relays, extras, now, language, onEdit, descriptors }: {
   onEdit?: (id: string, title: string) => void;
   descriptors?: ProviderDescriptorMap;
 }) {
+  const gemini = geminiView(extras.gemini, language);
   return (
     <section className="detail-relays" aria-label={language === "en" ? "Relays" : "中转站"}>
       {relays.map((relay) => {
@@ -81,6 +82,16 @@ function RelayCard({ relays, extras, now, language, onEdit, descriptors }: {
           </div>
         );
       })}
+      {gemini ? (
+        <div className={`detail-relay${gemini.stale ? " detail-relay--stale" : ""}`} style={{ "--provider-accent": "#4285f4" } as CSSProperties} title={gemini.title}>
+          <i aria-hidden="true" />
+          <strong>Gemini</strong>
+          <b className={gemini.low ? "is-empty" : undefined}>
+            <small>{language === "en" ? "bal." : "余额"}</small>{gemini.balance}
+            <em>{language === "en" ? "mo." : "本月"} {gemini.month}</em>
+          </b>
+        </div>
+      ) : null}
     </section>
   );
 }
@@ -481,7 +492,7 @@ export const QuotaDetails = memo(function QuotaDetails({ snapshots, onDrag, onTo
           );
         }) : <p className="details-loading">{labels.loading}</p>}
       </div>
-      {extras && relays.length > 0 ? <RelayCard relays={relays} extras={extras} now={now} language={activeLanguage} onEdit={edit} descriptors={descriptors} /> : null}
+      {extras && (relays.length > 0 || extras.gemini) ? <RelayCard relays={relays} extras={extras} now={now} language={activeLanguage} onEdit={edit} descriptors={descriptors} /> : null}
       {machine !== undefined ? <MachineCard status={machine} language={activeLanguage} /> : null}
       {picker}
     </main>

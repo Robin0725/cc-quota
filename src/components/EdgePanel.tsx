@@ -8,7 +8,7 @@ import { BOARD_POLL_MS } from "../lib/board";
 import { mergeButlerStatus, mergeMachineStatus } from "../lib/machine";
 import { EDGE_MAX_FONT, EDGE_MIN_FONT, clampEdgeWidth, edgeBringFront, edgePanelClose, fetchCachedSnapshots, fetchClaudeWindows, fetchBoard, fetchButlerStatus, fetchMachineStatus, openButlerReport, runButlerNow, fetchProviderDescriptors, fetchQuotaExtras, fetchManualSubs, saveManualSub, deleteManualSub, focusTerminalTab, getAwayMode, getEdgeSettings, getPreferences, listenEdgePanel, listenEdgePin, listenEdgeSide, listenQuotaExtras, listenSnapshots, setAwayMode, setEdgeFont, setEdgeMode, setEdgeWidth, setSubscriptionExpiry } from "../lib/bridge";
 import { clampPercent, isSnapshotDisplayable, quotaTier } from "../lib/format";
-import { dailyQuota, formatBalance, shownRelays, useMinuteNow, windowCountdown } from "../lib/countdown";
+import { dailyQuota, formatBalance, geminiView, shownRelays, useMinuteNow, windowCountdown } from "../lib/countdown";
 import { ExpiryPicker, SubscriptionChip } from "./Subscription";
 import { ManualSubsGroup } from "./ManualSubs";
 import { copy, normalizeLanguage } from "../lib/i18n";
@@ -140,7 +140,8 @@ export function EdgeQuotaSection({ quota, language, onSetExpiry, onSaveManual, o
   const style = (hex: string | undefined) => (hex ? ({ "--provider-accent": hex } as CSSProperties) : undefined);
   const edit = onSetExpiry && quota.extras ? (id: string, title: string) => setEditing({ id, title }) : undefined;
   const name = (snapshot: ProviderSnapshot) => quota.descriptors.find((item) => item.id === snapshot.provider)?.displayName ?? snapshot.displayName;
-  if (officials.length === 0 && relays.length === 0 && !quota.manual) return null;
+  const gemini = geminiView(quota.extras?.gemini, language);
+  if (officials.length === 0 && relays.length === 0 && !gemini && !quota.manual) return null;
   return (
     <section className={`ep-quota ep-quota--${look}${open ? " is-open" : " is-collapsed"}`} aria-label={language === "en" ? "Quota" : "额度"}>
       <button type="button" className="eq-section-toggle eq-quota-toggle" aria-expanded={open} onClick={toggle}>
@@ -240,6 +241,27 @@ export function EdgeQuotaSection({ quota, language, onSetExpiry, onSaveManual, o
         </div>
         );
       })}
+      {gemini ? (
+        <div className={`eq-row eq-row--relay eq-row--gemini${open ? "" : " eq-row--collapsed"}${gemini.stale ? " eq-row--stale" : ""}`} key="gemini" style={style("#4285f4")} title={gemini.title}>
+          <span className="eq-head">
+            <i aria-hidden="true" />
+            <strong>Gemini</strong>
+          </span>
+          {open ? (
+            <span className="eq-line">
+              <span>{language === "en" ? "Balance" : "余额"}</span>
+              <b className={`eq-balance${gemini.low ? " eq-pct--critical" : ""}`}>{gemini.balance}</b>
+              <small>{language === "en" ? "Month" : "本月"} {gemini.month}</small>
+            </span>
+          ) : (
+            <span className="eq-relay-summary">
+              <em>{language === "en" ? "Bal." : "余额"}</em>
+              <b className={`eq-balance${gemini.low ? " eq-pct--critical" : ""}`}>{gemini.balance}</b>
+              <small>{language === "en" ? "mo." : "本月"} {gemini.month}</small>
+            </span>
+          )}
+        </div>
+      ) : null}
       {quota.manual ? <ManualSubsGroup subs={quota.manual} now={now} language={language} onSave={onSaveManual} onDelete={onDeleteManual} openId={quota.openManualEditor} initialOpen={subsOpen} /> : null}
       {editing && quota.extras && onSetExpiry ? (
         <ExpiryPicker

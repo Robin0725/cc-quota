@@ -200,6 +200,20 @@ export interface ManualSub {
 export interface QuotaExtras {
   relays: RelaySnapshot[];
   expiry: Record<string, ExpiryInfo>;
+  /** Absent or `null` hides the Gemini row. */
+  gemini?: GeminiBalance | null;
+}
+
+/** Gemini (opencode) balance row; see src-tauri/src/gemini_balance.rs. Not a relay. */
+export interface GeminiBalance {
+  /** Estimated USD balance; `null` when it cannot be known (see `reason`). */
+  balance: number | null;
+  monthSpent: number | null;
+  lowThreshold: number | null;
+  low: boolean;
+  reason: string | null;
+  status: "ok" | "stale";
+  updatedAt: string;
 }
 
 /** One card of the task board (`看板.json`, written by `工具间/看板/看板.py`). */

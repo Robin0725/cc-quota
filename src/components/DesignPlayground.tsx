@@ -1,7 +1,7 @@
 import { useState } from "react";
 import originalOrbReference from "../../docs/images/quota-orb.png";
 import type { CSSProperties } from "react";
-import { BASE_PANEL_HEIGHT, mockButlerStatus, mockClaudeWindows, mockClaudeWindowsReport, mockDurationWindows, mockMachineStatus, mockMachineStatusAlert, mockProviderDescriptors, mockProviderSnapshots, mockQuotaExtras } from "../lib/bridge";
+import { BASE_PANEL_HEIGHT, mockButlerStatus, mockClaudeWindows, mockClaudeWindowsReport, mockDurationWindows, mockMachineStatus, mockMachineStatusAlert, mockProviderDescriptors, mockGemini, mockProviderSnapshots, mockQuotaExtras } from "../lib/bridge";
 import { machineSectionHeight, orbBadge } from "../lib/machine";
 import { compactWindowSize, orbBoxSize, stripLayout, type OrbSize, type StripSize, type WindowsMode } from "../lib/windows";
 import type { ClaudeWindow, Language, MachineJobs, MachineStatus, ProviderSnapshot } from "../types";
@@ -125,7 +125,8 @@ export function DesignPlayground() {
   const railState = railStates.find((item) => item.value === mode);
   const machine = railState ? railMachine(railState) : mode === "machine-alert" ? machineAlert : mode === "machine-alert-idle" ? machineAlertNoUnity : machineNormal;
   const snapshot = mode === "weekly" ? weeklyCodex : isAlertMode || railState ? codex : snapshotsByProvider.get(mode) ?? null;
-  const extras = mockQuotaExtras();
+  const gem = search.get("gem") as "ok" | "low" | "unknown" | null;
+  const extras = { ...mockQuotaExtras(), gemini: gem ? mockGemini(gem) : null };
   const panel = (
     <div className="design-panel-frame" style={{ "--panel-height": `${BASE_PANEL_HEIGHT + machineSectionHeight(machine) + relaySectionHeight(extras)}px` } as CSSProperties}>
       <QuotaDetails snapshots={panelSnapshots} language="zh-CN" descriptors={descriptorMap} machine={machine} extras={extras} onSetExpiry={() => undefined} onDrag={() => undefined} onToggleExpanded={() => undefined} />

@@ -1024,6 +1024,7 @@ button.sub-chip--critical:hover { background: #ad2a1a; }
 .eq-row--relay.eq-row--collapsed { grid-template-columns: minmax(0, 1fr) auto; }
 .eq-relay-summary { display: flex; align-items: baseline; gap: 4px; color: var(--ep-muted); white-space: nowrap; }
 .eq-relay-summary em { font-size: 10px; font-style: normal; font-weight: 650; }
+.eq-line small { flex: 0 0 auto; font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .eq-relay-summary small { font-size: 9px; font-variant-numeric: tabular-nums; }
 
 /* Manual subscriptions (hand-typed), under the official / relay rows. */
