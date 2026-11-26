@@ -22,8 +22,10 @@ describe("EdgePanel", () => {
     expect(rows[3].querySelector("strong")?.textContent).toBe("灵龟庄园");
     expect(rows[5].querySelector(".ep-state")?.textContent).toBe("后台·出图14分");
     expect(rows[5].querySelector(".ep-pill")?.textContent).toBe("后台 4");
-    expect(rows[5].querySelector(".ep-prompt")?.textContent).toBe("第三段地面贴图重画，照 N2 的水彩");
-    expect(container.querySelector(".ep-footer")?.textContent).toBe("全机后台：Unity 1 · Codex 2");
+    // Waiting-on-helper rows without a job list carry no second line; 等批准 rows keep theirs.
+    expect(rows[5].querySelector(".ep-prompt")).toBeNull();
+    expect(rows[2].querySelector(".ep-prompt")?.textContent).toBe("灰盒 V5 第三段跑一遍走查");
+    expect(container.querySelector(".ep-footer")).toBeNull();
     expect(container.querySelector(".edge-panel")?.className).toContain("is-open");
   });
 
@@ -220,8 +222,10 @@ describe("EdgePanel sidebar controls", () => {
     expect(claudeLines[0].getAttribute("title")).toMatch(/^5h：1时5[23]分后（\d\d:\d\d）$/);
     expect(claudeLines[1].querySelector("small")?.textContent).toBe("4天12时");
     expect(claudeLines[0].querySelector(".eq-bar i")).not.toBeNull();
-    expect(rows[1].querySelector(".sub-chip")?.textContent).toBe("23天");
-    expect(rows[0].querySelector(".sub-chip svg")).not.toBeNull();
+    // Calm subscriptions stay out of the rows; only a near or past end date shows a chip.
+    expect(rows[1].querySelector(".sub-chip")).toBeNull();
+    expect(rows[0].querySelector(".sub-chip")).toBeNull();
+    expect(rows[1].querySelector(".eq-barline em")?.textContent).toBe("5h");
     expect(rows[3].querySelector(".eq-balance")?.textContent).toBe("$35.42");
     expect(rows[4].querySelector(".sub-chip")?.className).toContain("sub-chip--critical");
   });
@@ -253,9 +257,10 @@ describe("EdgePanel sidebar controls", () => {
     const { container } = render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now, quota, quotaOpen: true }} />);
     const row = [...container.querySelectorAll(".eq-row")][1];
     expect(row.querySelector("strong")?.textContent).toBe("Claude");
-    expect(row.querySelector(".eq-line")?.textContent).toBe("暂时读不到额度");
-    expect(row.querySelector(".sub-chip")?.textContent).toBe("23天");
-    expect(row.querySelector(".eq-age")?.textContent).toMatch(/前$/);
+    expect(row.querySelector(".eq-line")?.textContent).toBe("读不到");
+    expect(row.querySelector(".eq-line")?.getAttribute("title")).toMatch(/前 · HTTP 401$/);
+    expect(row.querySelector(".eq-age")).toBeNull();
+    expect(row.querySelector(".sub-chip")).toBeNull();
   });
 
   it("shows the 本机 row, expands Unity detail on click and flags tight memory", () => {
@@ -263,13 +268,18 @@ describe("EdgePanel sidebar controls", () => {
     const { container } = render(<EdgePanel preview={{ report, nowSeconds: now, machine: mockMachineStatus(), machineOpen: false }} />);
     const head = container.querySelector(".ep-machine-head")!;
     expect(head.textContent).toContain("内存 62%");
-    expect(head.textContent).toContain("剩 68 GB");
-    expect(head.textContent).toContain("Unity 2");
+    expect(head.textContent).toContain("硬盘 68G");
+    expect(head.textContent).not.toContain("后台");
+    expect(head.closest(".ep-away")).not.toBeNull();
     expect(container.querySelectorAll(".ep-machine-rows li")).toHaveLength(0);
     fireEvent.click(head);
+    expect(container.querySelector(".ep-machine-sum")?.textContent).toBe("Unity 2");
     expect(container.querySelectorAll(".ep-machine-rows li")).toHaveLength(2);
     fireEvent.click(head);
     expect(container.querySelectorAll(".ep-machine-rows li")).toHaveLength(0);
+    cleanup();
+    const busy = render(<EdgePanel preview={{ report: { windows: mockClaudeWindows(now), machine: { unity: 1, codex: 2 } }, nowSeconds: now, machine: mockMachineStatus(), machineOpen: false }} />);
+    expect(busy.container.querySelector(".ep-machine-head")?.textContent).toContain("后台 3");
     cleanup();
     const alert = render(<EdgePanel preview={{ report, nowSeconds: now, machine: mockMachineStatusAlert() }} />);
     expect(alert.container.querySelectorAll(".ep-machine-head .is-alert")).toHaveLength(2);

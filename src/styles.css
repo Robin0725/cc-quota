@@ -1056,3 +1056,68 @@ button.sub-chip--critical:hover { background: #ad2a1a; }
 .edge-panel--dark .sub-field--check span { color: #e8ecf1; }
 .edge-panel--dark .sub-field input[type="text"], .edge-panel--dark .sub-field input[type="date"] { color: #e8ecf1; background: rgba(255, 255, 255, 0.1); color-scheme: dark; }
 .edge-panel--dark .sub-picker-nav button, .edge-panel--dark .sub-picker-foot button { background: rgba(255, 255, 255, 0.1); }
+
+/* ── Looser sidebar (user 11-26): short top line, quota title carries 订阅, one white box per project, slim todo bar ── */
+/* Top bar: the 在家/外出 switch narrows to 96 px, the 「this Mac」 summary sits on the same line; its detail drops below. */
+.ep-away { display: grid; grid-template-columns: 96px minmax(0, 1fr); align-items: center; column-gap: 8px; }
+.ep-away .ep-away-option { font-size: 10.5px; }
+.ep-away .ep-away-note { grid-column: 1 / -1; }
+.ep-away .ep-machine { display: contents; }
+.ep-away .ep-machine-head { grid-column: 2; width: auto; min-width: 0; justify-content: flex-end; gap: 4px; padding: 2px 0 2px 4px; align-items: center; font-size: 9.5px; font-weight: 620; white-space: nowrap; }
+.ep-away .ep-machine-head { gap: 3px; overflow: hidden; }
+.ep-away .ep-machine-head span { flex: 0 0 auto; overflow: visible; text-overflow: clip; }
+.ep-away .ep-machine-caret { margin-left: 0; }
+.ep-machine-dot { opacity: 0.6; }
+.ep-away .ep-machine-sum, .ep-away .ep-machine-rows, .ep-away .ep-machine-none, .ep-away .ep-butler { grid-column: 1 / -1; }
+.ep-machine-sum { margin: 6px 4px 0; color: var(--ep-muted); font-size: 10px; font-weight: 640; }
+/* Quota title row: caret + title on the left, 「订阅 …›」 on the right. */
+.eq-quota-bar { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.eq-quota-bar .eq-quota-toggle { width: auto; flex: 0 1 auto; }
+.eq-subs-toggle { flex: 0 1 auto; min-width: 0; max-width: 70%; margin: 0 0 0 auto; padding: 0; border: 0; background: transparent; color: var(--ep-muted); font: inherit; font-size: 10px; font-weight: 620; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.eq-subs-toggle:hover { color: var(--ep-text); }
+.eq-subs-toggle em { font-style: normal; color: var(--ep-text); font-weight: 700; }
+.eq-subs-toggle em.is-critical { color: #c2410c; }
+.edge-panel--dark .eq-subs-toggle em.is-critical { color: #ff9a6a; }
+.eq-subs-toggle.is-open { color: var(--ep-text); }
+.eq-barline.eq-barline--bare { grid-template-columns: minmax(40px, 1fr) 34px 52px; }
+.eq-row--collapsed .eq-barline.eq-barline--bare { grid-template-columns: minmax(16px, 1fr) 30px 47px; }
+.eq-line--unread { color: var(--ep-muted); font-size: 10px; font-weight: 600; }
+.eq-subs { border-top: 0; margin-top: 4px; padding-top: 2px; }
+.eq-row--provider .eq-head .sub-chip--compact.sub-chip--unset { opacity: 0.85; }
+/* Window list: one white box per project; rows run edge to edge, split by hairlines; the glow and the lead bar stay. */
+.ep-rows { gap: 8px; }
+.ep-group { flex: 0 0 auto; height: auto; gap: 0; overflow: hidden; border: 1px solid rgba(0, 0, 0, 0.06); border-radius: 10px; background: rgba(255, 255, 255, 0.78); }
+.ep-group + .ep-group { margin-top: 0; }
+.ep-group-head { padding: 6px 10px 3px; }
+.ep-group .ep-row, .ep-group .ep-row.ep-row--lead { width: 100%; margin: 0; padding: 6px 10px; border-radius: 0; border-top: 1px solid rgba(0, 0, 0, 0.05); }
+.ep-group .ep-row:not(.ep-row--stuck):not(.ep-row--gone), .ep-group .ep-row.ep-row--lead { box-shadow: none; }
+.ep-group .ep-row.ep-row--lead { padding-left: 10px; }
+.ep-group .ep-row--lead::before { top: 0; bottom: 0; border-radius: 0 2px 2px 0; }
+@media (prefers-color-scheme: dark) {
+  .ep-group { border-color: rgba(255, 255, 255, 0.1); background: rgba(255, 255, 255, 0.06); }
+  .ep-group .ep-row, .ep-group .ep-row.ep-row--lead { border-top-color: rgba(255, 255, 255, 0.07); }
+}
+.edge-panel--dark .ep-group { border-color: rgba(255, 255, 255, 0.1); background: rgba(255, 255, 255, 0.06); }
+.edge-panel--dark .ep-group .ep-row, .edge-panel--dark .ep-group .ep-row.ep-row--lead { border-top-color: rgba(255, 255, 255, 0.07); }
+/* Toolbar: four small buttons that stay inside the line even at 130 % text. */
+.ep-header { gap: 6px; }
+.ep-header .ep-counts { min-width: 0; flex: 1 1 auto; gap: 8px; }
+.ep-header .ep-pin { width: 21px; height: 21px; }
+.ep-header .ep-pin + .ep-pin { margin-left: -2px; }
+/* Todo bar: count on the left, a compact launch button on the right. */
+.bt-dock { flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; padding: 7px 7px 7px 12px; border-radius: 12px; box-shadow: none; }
+.bt-dock-l { min-width: 0; overflow: hidden; color: var(--ep-muted); font-size: 11px; font-weight: 640; text-overflow: ellipsis; white-space: nowrap; }
+.bt-dock-l .bt-dock-num { color: var(--ep-text); font-size: 14px; font-weight: 800; }
+.bt-dock-l .bt-dock-wait { font-size: inherit; font-style: normal; font-weight: 720; }
+.bt-dock .bt-dock-go { flex: 0 0 auto; height: 28px; padding: 0 12px; display: grid; place-items: center; border-radius: 9px; font-size: 11.5px; line-height: 1; box-shadow: none; }
+.eq-row--provider { margin: 0; }
+/* 额度全收起: the summary after the title; red at ≤ 20 % left. Rows toggle 简略/详细 on click. */
+.eq-low { font-variant-numeric: tabular-nums; }
+.eq-low.is-alert { color: var(--eq-critical); }
+.ep-quota .eq-row[role="button"] { cursor: pointer; }
+.ep-quota .eq-row[role="button"]:focus-visible { outline: 1.5px solid rgba(47, 111, 237, 0.76); outline-offset: 1px; border-radius: 6px; }
+.eq-quota-bar .eq-quota-toggle { min-width: 0; overflow: hidden; flex: 1 1 auto; }
+.eq-quota-bar .eq-quota-toggle > strong { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.eq-quota-bar .eq-subs-toggle { flex: 0 1 auto; max-width: 52%; }
+.eq-quota-bar .eq-quota-toggle { flex: 0 0 auto; max-width: 66%; }
+.eq-quota-bar .eq-subs-toggle { flex: 1 1 0; max-width: none; text-align: right; }

@@ -8,9 +8,9 @@ import { BOARD_POLL_MS } from "../lib/board";
 import { mergeButlerStatus, mergeMachineStatus } from "../lib/machine";
 import { EDGE_MAX_FONT, EDGE_MIN_FONT, clampEdgeWidth, edgeBringFront, edgePanelClose, fetchCachedSnapshots, fetchClaudeWindows, fetchBoard, fetchButlerStatus, fetchMachineStatus, openButlerReport, runButlerNow, fetchProviderDescriptors, fetchQuotaExtras, fetchManualSubs, saveManualSub, deleteManualSub, focusTerminalTab, getAwayMode, getEdgeSettings, getPreferences, listenEdgePanel, listenEdgePin, listenEdgeSide, listenQuotaExtras, listenSnapshots, setAwayMode, setEdgeFont, setEdgeMode, setEdgeWidth, setSubscriptionExpiry } from "../lib/bridge";
 import { clampPercent, isSnapshotDisplayable, quotaTier } from "../lib/format";
-import { dailyQuota, formatBalance, geminiView, shownRelays, useMinuteNow, windowCountdown } from "../lib/countdown";
+import { dailyQuota, formatBalance, geminiView, shownRelays, subscriptionState, useMinuteNow, windowCountdown } from "../lib/countdown";
 import { ExpiryPicker, SubscriptionChip } from "./Subscription";
-import { ManualSubsGroup } from "./ManualSubs";
+import { ManualSubsGroup, subsSummary } from "./ManualSubs";
 import { copy, normalizeLanguage } from "../lib/i18n";
 import { readEdgeSectionOpen, writeEdgeSectionOpen } from "../lib/edge-sections";
 import { bgGroups, bgRecentText, bgSilentSince, DURATION_TIERS, durationTier, edgeModeOf, focusMessage, formatRunTime, groupByProject, isLongRunning, nextEdgeMode, showsDuration, isCodexWindow, machineJobsText, readWindowsSort, sortWindows, stateText, summaryState, windowKind, WINDOWS_POLL_MS, writeWindowsSort, type WindowsSort } from "../lib/windows";
@@ -37,7 +37,7 @@ export const EDGE_LOOK: { quota: QuotaLook; working: WorkingLook; external: Work
 
 interface Props {
   /** Playground: fixed data, always open, no bridge calls. */
-  preview?: { left?: boolean; report: ClaudeWindowsReport; language?: Language; nowSeconds: number; message?: string; dark?: boolean; pinned?: boolean; away?: boolean; quota?: EdgeQuota; quotaOpen?: boolean; subsOpen?: boolean; quotaLook?: QuotaLook; workingLook?: WorkingLook; externalLook?: WorkingLook; machine?: MachineStatus; machineOpen?: boolean; butler?: ButlerStatus; board?: BoardData; tab?: EdgeTab; drawer?: DrawerState; sort?: WindowsSort; };
+  preview?: { left?: boolean; report: ClaudeWindowsReport; language?: Language; nowSeconds: number; message?: string; dark?: boolean; pinned?: boolean; away?: boolean; quota?: EdgeQuota; quotaOpen?: boolean; quotaHidden?: boolean; subsOpen?: boolean; quotaLook?: QuotaLook; workingLook?: WorkingLook; externalLook?: WorkingLook; machine?: MachineStatus; machineOpen?: boolean; butler?: ButlerStatus; board?: BoardData; tab?: EdgeTab; drawer?: DrawerState; sort?: WindowsSort; };
 }
 
 /** Quota block data; the playground and tests pass it in, the desktop build reads it from Rust. */
@@ -52,7 +52,7 @@ export interface EdgeQuota {
   now?: Date;
 }
 
-function WindowLine({ kind, window, now, language }: { kind: "short" | "weekly"; window: UsageWindow | null; now: Date; language: Language }) {
+function WindowLine({ kind, window, now, language }: { kind: "short" | "weekly"; window: UsageWindow | null; now: Date; language: Language; labelSlot?: boolean }) {
   if (!window) return null;
   const percent = clampPercent(window.remainingPercent);
   return (
@@ -104,14 +104,15 @@ function QuotaBar({ percent, pace, label }: { percent: number; pace?: number | n
   );
 }
 
-function BarLine({ kind, window, now, language }: { kind: "short" | "weekly"; window: UsageWindow | null; now: Date; language: Language }) {
+/** `labelSlot`: some row shows a 5h window, so the weekly lines keep an empty label lane to stay aligned. */
+function BarLine({ kind, window, now, language, labelSlot = false }: { kind: "short" | "weekly"; window: UsageWindow | null; now: Date; language: Language; labelSlot?: boolean }) {
   if (!window) return null;
   const percent = clampPercent(window.remainingPercent);
   const label = kind === "short" ? "5h" : language === "en" ? "Wk" : "周";
   const pace = timeLeftPercent(window, now);
   return (
-    <span className="eq-barline" title={windowCountdown(kind, window, now, language)}>
-      <em>{label}</em>
+    <span className={`eq-barline${kind === "short" || labelSlot ? "" : " eq-barline--bare"}`} title={windowCountdown(kind, window, now, language)}>
+      {kind === "short" ? <em>{label}</em> : labelSlot ? <em aria-hidden="true" /> : null}
       <QuotaBar percent={percent} pace={pace} label={`${label} ${percent}%`} />
       <b className={`eq-pct eq-pct--${quotaTier(percent)}`}>{percent}%</b>
       <small>{shortCountdown(window.resetsAt, now, language)}</small>
@@ -124,7 +125,7 @@ function BarLine({ kind, window, now, language }: { kind: "short" | "weekly"; wi
  * their balance, and each one's subscription expiry (click to set; relay-reported dates are
  * automatic). Countdowns tick every minute; the data itself is the cache of the last round.
  */
-export function EdgeQuotaSection({ quota, language, onSetExpiry, onSaveManual, onDeleteManual, look = EDGE_LOOK.quota, initialOpen, subsOpen }: { quota: EdgeQuota; language: Language; onSetExpiry?: (id: string, expiresAt: string | null) => void; onSaveManual?: (item: ManualSub) => void; onDeleteManual?: (id: string) => void; look?: QuotaLook; initialOpen?: boolean; subsOpen?: boolean }) {
+export function EdgeQuotaSection({ quota, language, onSetExpiry, onSaveManual, onDeleteManual, look = EDGE_LOOK.quota, initialOpen, initialHidden, subsOpen }: { quota: EdgeQuota; language: Language; onSetExpiry?: (id: string, expiresAt: string | null) => void; onSaveManual?: (item: ManualSub) => void; onDeleteManual?: (id: string) => void; look?: QuotaLook; initialOpen?: boolean; initialHidden?: boolean; subsOpen?: boolean }) {
   const now = useMinuteNow(quota.now);
   const [editing, setEditing] = useState<{ id: string; title: string } | null>(null);
   const [open, setOpen] = useState(() => initialOpen ?? readEdgeSectionOpen("quota"));
@@ -132,6 +133,28 @@ export function EdgeQuotaSection({ quota, language, onSetExpiry, onSaveManual, o
     const next = !open;
     setOpen(next);
     writeEdgeSectionOpen("quota", next);
+  };
+  // 全收起: only the title row (with a one-line summary) stays; the 简略/详细 switch above is still remembered.
+  const [hidden, setHidden] = useState(() => initialHidden ?? readEdgeSectionOpen("quotaHidden"));
+  const toggleHidden = () => {
+    const next = !hidden;
+    setHidden(next);
+    writeEdgeSectionOpen("quotaHidden", next);
+  };
+  const rowProps = {
+    role: "button" as const,
+    tabIndex: 0,
+    "aria-expanded": open,
+    onClick: toggle,
+    onKeyDown: (event: { key: string; target: unknown; currentTarget: unknown; preventDefault: () => void }) => {
+      if ((event.key === "Enter" || event.key === " ") && event.target === event.currentTarget) { event.preventDefault(); toggle(); }
+    },
+  };
+  const [subsShown, setSubsShown] = useState(() => subsOpen ?? readEdgeSectionOpen("subs"));
+  const toggleSubs = () => {
+    const next = !subsShown;
+    setSubsShown(next);
+    writeEdgeSectionOpen("subs", next);
   };
   const order = (id: string) => { const index = quota.descriptors.findIndex((item) => item.id === id); return index === -1 ? quota.descriptors.length : index; };
   const officials = [...quota.snapshots].sort((a, b) => order(a.provider) - order(b.provider));
@@ -142,66 +165,99 @@ export function EdgeQuotaSection({ quota, language, onSetExpiry, onSaveManual, o
   const name = (snapshot: ProviderSnapshot) => quota.descriptors.find((item) => item.id === snapshot.provider)?.displayName ?? snapshot.displayName;
   const gemini = geminiView(quota.extras?.gemini, language);
   if (officials.length === 0 && relays.length === 0 && !gemini && !quota.manual) return null;
+  // The title says 周重置 only when no row shows a 5h window; a row that has one keeps its 5h tag.
+  const shownOfficials = officials.filter((snapshot) => isSnapshotDisplayable(snapshot, now));
+  const anyShort = shownOfficials.some((snapshot) => (open ? snapshot.shortWindow : snapshot.weeklyWindow ? null : snapshot.shortWindow));
+  const anyWeekly = shownOfficials.some((snapshot) => snapshot.weeklyWindow);
+  const weeklyOnly = anyWeekly && !anyShort;
+  const windowsOf = (snapshot: ProviderSnapshot) => [snapshot.shortWindow, snapshot.weeklyWindow].filter((item): item is UsageWindow => item !== null);
+  const lowest = shownOfficials
+    .flatMap((snapshot) => windowsOf(snapshot).map((item) => ({ name: name(snapshot), percent: clampPercent(item.remainingPercent) })))
+    .reduce<{ name: string; percent: number } | null>((best, item) => (best === null || item.percent < best.percent ? item : best), null);
+  const lowAlert = lowest !== null && (lowest.percent <= 20 || quotaTier(lowest.percent) === "critical");
+  const title = hidden ? (language === "en" ? (lowest ? `Quota · ${lowest.name} lowest ` : "Quota") : (lowest ? `额度 · ${lowest.name} 最低 ` : "额度")) : language === "en" ? (weeklyOnly ? "Quota · weekly reset" : "Quota") : (weeklyOnly ? "额度 · 周重置" : "额度");
+  // Date setting lives in the subscription list; a row only shows its chip when the end is near or past.
+  const dated = (id: string) => Boolean(quota.extras?.expiry[id]?.expiresAt);
+  const summary = subsSummary(quota.manual, now, language);
+  const subsCount = summary.count + officials.filter((item) => dated(item.provider)).length + relays.filter((item) => dated(item.id)).length;
+  const showSubs = Boolean(quota.manual) || Boolean(quota.extras);
+  const alertChip = (id: string, label: string) => {
+    if (!quota.extras || !subscriptionState(quota.extras.expiry[id]?.expiresAt, now, language)?.critical) return null;
+    return <SubscriptionChip compact info={quota.extras.expiry[id]} now={now} language={language} onEdit={edit ? () => edit(id, label) : undefined} />;
+  };
+  const providerRow = (id: string, label: string, key: string, hex: string | undefined, relay: boolean) => (
+    <div className={`eq-row eq-row--provider${relay ? " eq-row--relay" : ""}`} key={key} style={style(hex)}>
+      <span className="eq-head">
+        <i aria-hidden="true" />
+        <strong>{label}</strong>
+        <SubscriptionChip compact info={quota.extras?.expiry[id]} now={now} language={language} onEdit={edit ? () => edit(id, label) : undefined} />
+      </span>
+    </div>
+  );
   return (
     <section className={`ep-quota ep-quota--${look}${open ? " is-open" : " is-collapsed"}`} aria-label={language === "en" ? "Quota" : "额度"}>
-      <button type="button" className="eq-section-toggle eq-quota-toggle" aria-expanded={open} onClick={toggle}>
-        <span className="eq-caret" aria-hidden="true">{open ? "▾" : "▸"}</span>
-        <strong>{language === "en" ? "Quota" : "额度"}</strong>
-      </button>
-      {officials.map((snapshot) => {
+      <div className="eq-quota-bar">
+        <button type="button" className="eq-section-toggle eq-quota-toggle" aria-expanded={!hidden} onClick={toggleHidden}>
+          <span className="eq-caret" aria-hidden="true">{hidden ? "▸" : "▾"}</span>
+          <strong>{title}{hidden && lowest ? <span className={lowAlert ? "eq-low is-alert" : "eq-low"}>{lowest.percent}%</span> : null}</strong>
+        </button>
+        {showSubs ? (
+          <button type="button" className={`eq-subs-toggle${subsShown ? " is-open" : ""}`} aria-expanded={subsShown} onClick={toggleSubs}>
+            {language === "en" ? "Subs" : "订阅"}{" "}
+            {summary.text ? <em className={summary.critical ? "is-critical" : undefined}>{summary.text}</em> : subsCount > 0 ? <em>{subsCount}</em> : null} ›
+          </button>
+        ) : null}
+      </div>
+      {hidden ? null : officials.map((snapshot) => {
         const shown = isSnapshotDisplayable(snapshot, now);
-        const chip = quota.extras ? <SubscriptionChip compact info={quota.extras.expiry[snapshot.provider]} now={now} language={language} onEdit={edit ? () => edit(snapshot.provider, name(snapshot)) : undefined} /> : null;
+        const chip = alertChip(snapshot.provider, name(snapshot));
+        const age = snapshot.status === "ok" ? undefined : ageText(snapshot.updatedAt, now, language) ?? undefined;
+        const unread = (
+          <span className="eq-line eq-line--unread" title={[age, snapshot.message].filter(Boolean).join(" · ") || undefined}><span>{snapshot.status === "signed_out" ? (language === "en" ? "Not signed in" : "官号未登录") : (language === "en" ? "Unreadable" : "读不到")}</span></span>
+        );
         const head = (
           <span className="eq-head">
             <i aria-hidden="true" />
             <strong>{name(snapshot)}</strong>
-            {snapshot.status === "ok" ? null : <small className="eq-age">{ageText(snapshot.updatedAt, now, language)}</small>}
             {chip}
           </span>
         );
         const Line = look === "bars" ? BarLine : WindowLine;
         if (!open) return (
-          <div className={`eq-row eq-row--collapsed${snapshot.status === "ok" ? "" : " eq-row--stale"}`} key={snapshot.provider} style={style(accent(snapshot.provider))}>
+          <div {...rowProps} className={`eq-row eq-row--collapsed${snapshot.status === "ok" ? "" : " eq-row--stale"}`} key={snapshot.provider} style={style(accent(snapshot.provider))} title={age}>
             <span className="eq-head">
               <i aria-hidden="true" />
               <strong>{name(snapshot)}</strong>
-              {snapshot.status === "ok" ? null : <small className="eq-age">{ageText(snapshot.updatedAt, now, language)}</small>}
             </span>
             {shown ? (
-              <Line kind={snapshot.weeklyWindow ? "weekly" : "short"} window={snapshot.weeklyWindow ?? snapshot.shortWindow} now={now} language={language} />
-            ) : (
-              <span className="eq-line" title={snapshot.message ?? undefined}><span>{snapshot.status === "signed_out" ? (language === "en" ? "Not signed in" : "官号未登录") : (language === "en" ? "Quota unavailable" : "暂时读不到额度")}</span></span>
-            )}
+              <Line kind={snapshot.weeklyWindow ? "weekly" : "short"} window={snapshot.weeklyWindow ?? snapshot.shortWindow} now={now} language={language} labelSlot={anyShort} />
+            ) : unread}
             {chip}
           </div>
         );
         return (
-        <div className={`eq-row${snapshot.status === "ok" ? "" : " eq-row--stale"}`} key={snapshot.provider} style={style(accent(snapshot.provider))}>
+        <div {...rowProps} className={`eq-row${snapshot.status === "ok" ? "" : " eq-row--stale"}`} key={snapshot.provider} style={style(accent(snapshot.provider))} title={age}>
           {head}
           {shown ? (
             <>
-              <Line kind="short" window={snapshot.shortWindow} now={now} language={language} />
-              <Line kind="weekly" window={snapshot.weeklyWindow} now={now} language={language} />
+              <Line kind="short" window={snapshot.shortWindow} now={now} language={language} labelSlot={anyShort} />
+              <Line kind="weekly" window={snapshot.weeklyWindow} now={now} language={language} labelSlot={anyShort} />
             </>
-          ) : (
-            // Kept as a row, not hidden: its subscription date must stay reachable.
-            <span className="eq-line" title={snapshot.message ?? undefined}><span>{snapshot.status === "signed_out" ? (language === "en" ? "Not signed in" : "官号未登录") : (language === "en" ? "Quota unavailable" : "暂时读不到额度")}</span></span>
-          )}
+          ) : unread}
         </div>
         );
       })}
-      {relays.map((relay) => {
+      {hidden ? null : relays.map((relay) => {
         const daily = dailyQuota(relay.daily, now, language);
         const head = (
           <span className="eq-head">
             <i aria-hidden="true" />
             <strong>{relay.displayName}</strong>
-            {relay.status === "ok" ? null : <small className="eq-age">{ageText(relay.updatedAt, now, language)}</small>}
-            {quota.extras ? <SubscriptionChip compact info={quota.extras.expiry[relay.id]} now={now} language={language} onEdit={edit ? () => edit(relay.id, relay.displayName) : undefined} /> : null}
+            {alertChip(relay.id, relay.displayName)}
           </span>
         );
         if (!open) return (
-          <div className={`eq-row eq-row--relay eq-row--collapsed${relay.status === "ok" ? "" : " eq-row--stale"}`} key={relay.id} style={style(accent(relay.id.replace(/-relay$/, "")))}>
+          <div {...rowProps} className={`eq-row eq-row--relay eq-row--collapsed${relay.status === "ok" ? "" : " eq-row--stale"}`} key={relay.id} style={style(accent(relay.id.replace(/-relay$/, "")))}>
             {head}
             <span className="eq-relay-summary" title={daily ? `${language === "en" ? "Today" : "今日剩余"} ${daily.amount} / ${daily.limit}${daily.reset ? ` · ${daily.reset}` : ""}` : relay.message ?? undefined}>
               <em>{daily ? (language === "en" ? "Today" : "今日") : (language === "en" ? "Bal." : "余额")}</em>
@@ -211,7 +267,7 @@ export function EdgeQuotaSection({ quota, language, onSetExpiry, onSaveManual, o
           </div>
         );
         return (
-        <div className={`eq-row eq-row--relay${relay.status === "ok" ? "" : " eq-row--stale"}`} key={relay.id} style={style(accent(relay.id.replace(/-relay$/, "")))}>
+        <div {...rowProps} className={`eq-row eq-row--relay${relay.status === "ok" ? "" : " eq-row--stale"}`} key={relay.id} style={style(accent(relay.id.replace(/-relay$/, "")))}>
           {head}
           {daily && look !== "text" && relay.daily ? (
             <span className="eq-barline eq-barline--relay" title={`${language === "en" ? "Today" : "今日剩余"} ${daily.amount} / ${daily.limit}${daily.reset ? ` · ${daily.reset}` : ""}`}>
@@ -241,8 +297,8 @@ export function EdgeQuotaSection({ quota, language, onSetExpiry, onSaveManual, o
         </div>
         );
       })}
-      {gemini ? (
-        <div className={`eq-row eq-row--relay eq-row--gemini${open ? "" : " eq-row--collapsed"}${gemini.stale ? " eq-row--stale" : ""}`} key="gemini" style={style("#4285f4")} title={gemini.title}>
+      {gemini && !hidden ? (
+        <div {...rowProps} className={`eq-row eq-row--relay eq-row--gemini${open ? "" : " eq-row--collapsed"}${gemini.stale ? " eq-row--stale" : ""}`} key="gemini" style={style("#4285f4")} title={gemini.title}>
           <span className="eq-head">
             <i aria-hidden="true" />
             <strong>Gemini</strong>
@@ -262,7 +318,14 @@ export function EdgeQuotaSection({ quota, language, onSetExpiry, onSaveManual, o
           )}
         </div>
       ) : null}
-      {quota.manual ? <ManualSubsGroup subs={quota.manual} now={now} language={language} onSave={onSaveManual} onDelete={onDeleteManual} openId={quota.openManualEditor} initialOpen={subsOpen} /> : null}
+      {showSubs ? (
+        <ManualSubsGroup subs={quota.manual ?? []} now={now} language={language} open={subsShown} onSave={onSaveManual} onDelete={onDeleteManual} openId={quota.openManualEditor}>
+          {quota.extras ? [
+            ...officials.map((snapshot) => providerRow(snapshot.provider, name(snapshot), snapshot.provider, accent(snapshot.provider), false)),
+            ...relays.map((relay) => providerRow(relay.id, relay.displayName, relay.id, accent(relay.id.replace(/-relay$/, "")), true)),
+          ] : null}
+        </ManualSubsGroup>
+      ) : null}
       {editing && quota.extras && onSetExpiry ? (
         <ExpiryPicker
           title={editing.title}
@@ -516,7 +579,8 @@ export function EdgePanel({ preview }: Props) {
   const sorted = useMemo(() => sortWindows(report.windows), [report.windows]);
   const groups = useMemo(() => (sort === "project" ? groupByProject(report.windows) : []), [report.windows, sort]);
   const waiting = sorted.filter((item) => summaryState(item) === "needsYou").length;
-  const machineLine = machineJobsText(report.machine, language);
+  const machineBackground = report.machine.unity + report.machine.codex;
+  const machineTitle = machineJobsText(report.machine, language) ?? undefined;
 
   const activate = (tty: string) => {
     if (preview) return;
@@ -616,7 +680,7 @@ export function EdgePanel({ preview }: Props) {
                   <span className="ep-state">{stateText(item, language)}{minutes ? <b className={isLongRunning(item.state, alert ? bgSilentSince(item) : item.since, nowSeconds) ? "ep-long" : undefined}>{minutes}</b> : null}</span>
                   {bgRow ? <Beads item={item} /> : item.background > 0 ? <span className="ep-pill">{t.windowsBackground(item.background)}</span> : null}
                 </span>
-                {bgRow ? <BgList item={item} nowSeconds={nowSeconds} language={language} /> : item.lastPrompt ? <span className="ep-prompt">{item.lastPrompt}</span> : null}
+                {bgRow ? <BgList item={item} nowSeconds={nowSeconds} language={language} /> : item.lastPrompt && item.state !== "idle" && item.state !== "external" ? <span className="ep-prompt">{item.lastPrompt}</span> : null}
               </span>
             </button>
           );
@@ -634,9 +698,10 @@ export function EdgePanel({ preview }: Props) {
             <button type="button" role="radio" aria-checked={away === true} className={`ep-away-option ep-away-option--out${away === true ? " is-on" : ""}`} disabled={awayBusy} onClick={() => chooseAway(true)}>{t.awayOut}</button>
           </div>
           {/* At home is the default and needs no note (Kimi review 10-14); away says what it changes. */}
+          {preview && !preview.machine ? null : <EdgeMachine background={machineBackground} backgroundTitle={machineTitle} status={machine} language={language} initialOpen={preview?.machineOpen} butler={butler} nowSeconds={preview?.nowSeconds} onRunButler={() => { setButler((previous) => (previous ? { ...previous, running: true } : previous)); void runButlerNow().catch(() => undefined); }} onOpenReport={() => { void openButlerReport().catch(() => undefined); }} />}
           {away ? <p className="ep-away-note">{t.awayOutNote}</p> : null}
         </section>
-        <EdgeQuotaSection quota={quota} language={language} look={quotaLook} initialOpen={preview?.quotaOpen} subsOpen={preview?.subsOpen} onSetExpiry={preview ? undefined : saveExpiry} onSaveManual={preview ? undefined : saveManual} onDeleteManual={preview ? undefined : removeManual} />
+        <EdgeQuotaSection quota={quota} language={language} look={quotaLook} initialOpen={preview?.quotaOpen} initialHidden={preview?.quotaHidden} subsOpen={preview?.subsOpen} onSetExpiry={preview ? undefined : saveExpiry} onSaveManual={preview ? undefined : saveManual} onDeleteManual={preview ? undefined : removeManual} />
         <header className="ep-header">
           <strong className="ep-counts" title={t.edgeHeader(sorted.length, waiting)} aria-label={t.edgeHeader(sorted.length, waiting)}>
             <span className="ep-count"><TerminalWindow size={14} weight="bold" aria-hidden="true" />{sorted.length}</span>
@@ -681,8 +746,6 @@ export function EdgePanel({ preview }: Props) {
             </section>
           )) : sorted.map(renderRow)}
         </div>
-        {preview && !preview.machine ? null : <EdgeMachine status={machine} language={language} initialOpen={preview?.machineOpen} butler={butler} nowSeconds={preview?.nowSeconds} onRunButler={() => { setButler((previous) => (previous ? { ...previous, running: true } : previous)); void runButlerNow().catch(() => undefined); }} onOpenReport={() => { void openButlerReport().catch(() => undefined); }} />}
-      {machineLine ? <footer className="ep-footer">{machineLine}</footer> : null}
       <TaskDock data={board} language={language} hidden={drawerOpen} onOpen={() => setDrawer("half")} />
       <TaskDrawer state={drawer} left={left} onState={setDrawer}>
         <BoardTab data={board} language={language} full={drawer === "full"} today={preview ? new Date(preview.nowSeconds * 1000) : undefined}

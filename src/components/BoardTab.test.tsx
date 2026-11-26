@@ -53,7 +53,7 @@ describe("task drawer", () => {
     const { container } = panel(mockBoard(now), "closed");
     const dock = container.querySelector(".bt-dock")!;
     expect(text(dock.querySelector(".bt-dock-num"))).toBe("9");
-    expect(text(dock.querySelector(".bt-dock-copy"))).toBe("条待办5 个项目 · 1 条在办");
+    expect(text(dock.querySelector(".bt-dock-l"))).toBe("9 条待办 · 等你 3 ›");
     expect(text(dock.querySelector(".bt-dock-wait"))).toBe("等你 3");
     expect(text(dock.querySelector(".bt-dock-go"))).toBe("▶ 启动总指挥台");
     click(dock.querySelector(".bt-dock-go"));

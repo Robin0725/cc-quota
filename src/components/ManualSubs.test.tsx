@@ -17,7 +17,7 @@ describe("ManualSubsGroup", () => {
   });
 
   it("lists rows by days left with name, note and a chip; red at ≤ 3 days", () => {
-    const { container } = render(<ManualSubsGroup subs={subs} now={now} language="zh-CN" initialOpen />);
+    const { container } = render(<ManualSubsGroup subs={subs} now={now} language="zh-CN" open />);
     const rows = [...container.querySelectorAll(".eq-row--sub")];
     expect(rows.map((row) => row.querySelector("strong")?.textContent)).toEqual(["Midjourney", "Suno Pro", "即梦会员"]);
     expect(rows.map((row) => row.querySelector(".sub-chip")?.textContent)).toEqual(["已过期 4 天", "还剩 2 天", expect.stringMatching(/^还剩 \d+ 天$/)]);
@@ -31,7 +31,7 @@ describe("ManualSubsGroup", () => {
   it("opens the editor from a row, saves changes and can delete", () => {
     const onSave = vi.fn();
     const onDelete = vi.fn();
-    const { container, getByText } = render(<ManualSubsGroup subs={subs} now={now} language="zh-CN" onSave={onSave} onDelete={onDelete} initialOpen />);
+    const { container, getByText } = render(<ManualSubsGroup subs={subs} now={now} language="zh-CN" onSave={onSave} onDelete={onDelete} open />);
     fireEvent.click(container.querySelectorAll(".eq-row--sub")[1]);
     const name = container.querySelector<HTMLInputElement>('.sub-editor input[type="text"]')!;
     expect(name.value).toBe("Suno Pro");
@@ -47,7 +47,7 @@ describe("ManualSubsGroup", () => {
 
   it("adds a monthly subscription: no end day needed, end field hidden", () => {
     const onSave = vi.fn();
-    const { container, getByText } = render(<ManualSubsGroup subs={[]} now={now} language="zh-CN" onSave={onSave} initialOpen />);
+    const { container, getByText } = render(<ManualSubsGroup subs={[]} now={now} language="zh-CN" onSave={onSave} open />);
     fireEvent.click(container.querySelector(".eq-add")!);
     expect(container.querySelectorAll('.sub-editor input[type="date"]')).toHaveLength(2);
     fireEvent.click(getByText("保存"));
@@ -62,15 +62,14 @@ describe("ManualSubsGroup", () => {
     expect(saved).toMatchObject({ id: "", name: "ChatGPT", startDate: "2026-10-27", endDate: null, monthly: true, note: null });
   });
 
-  it("collapses to the two most urgent chips and expands back to the original list", () => {
-    const { container } = render(<ManualSubsGroup subs={subs} now={now} language="zh-CN" />);
-    const toggle = container.querySelector(".eq-subs-toggle")!;
+  it("puts the most urgent subscription on the quota title row and expands the original list on click", () => {
+    const quota = { snapshots: mockProviderSnapshots(), extras: mockQuotaExtras(now.getTime()), descriptors: mockProviderDescriptors(), manual: subs, now };
+    const { container } = render(<EdgeQuotaSection quota={quota} language="zh-CN" initialOpen subsOpen={false} />);
+    const toggle = container.querySelector(".eq-quota-bar .eq-subs-toggle")!;
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect([...toggle.querySelectorAll(".eq-sub-summary-chip")].map((chip) => chip.textContent)).toEqual(["已过期 4天", "Suno Pro 2天"]);
-    expect(toggle.querySelectorAll(".sub-chip--critical")).toHaveLength(2);
-    expect(toggle.querySelector(".eq-sub-count")?.textContent).toBe("全部 3");
-    expect(container.querySelectorAll(".eq-row--sub")).toHaveLength(0);
-    expect(container.querySelector(".eq-add")).toBeNull();
+    expect(toggle.textContent).toBe("订阅 Midjourney 已过期4天 ›");
+    expect(toggle.querySelector("em.is-critical")).not.toBeNull();
+    expect(container.querySelector(".eq-subs")).toBeNull();
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(container.querySelectorAll(".eq-row--sub")).toHaveLength(3);
@@ -79,17 +78,26 @@ describe("ManualSubsGroup", () => {
     expect(container.querySelectorAll(".eq-row--sub")).toHaveLength(0);
   });
 
-  it("shows only the nearest grey chip when no subscription is urgent", () => {
-    const { container } = render(<ManualSubsGroup subs={[subs[1]]} now={now} language="zh-CN" />);
-    const chips = [...container.querySelectorAll(".eq-sub-summary-chip")];
-    expect(chips.map((chip) => chip.textContent)).toEqual(["即梦会员 16天"]);
-    expect(chips[0].classList.contains("sub-chip--critical")).toBe(false);
+  it("says 订阅 N when nothing is urgent", () => {
+    const quota = { snapshots: mockProviderSnapshots(), extras: null, descriptors: mockProviderDescriptors(), manual: [subs[1]], now };
+    const { container } = render(<EdgeQuotaSection quota={quota} language="zh-CN" initialOpen />);
+    expect(container.querySelector(".eq-subs-toggle")?.textContent).toBe("订阅 即梦会员 16天 ›");
+  });
+
+  it("keeps the end-date setting of every official and relay source reachable inside the subscription list", () => {
+    const onSetExpiry = vi.fn();
+    const quota = { snapshots: mockProviderSnapshots(), extras: mockQuotaExtras(now.getTime()), descriptors: mockProviderDescriptors(), manual: subs, now };
+    const { container } = render(<EdgeQuotaSection quota={quota} language="zh-CN" initialOpen subsOpen onSetExpiry={onSetExpiry} />);
+    const providers = [...container.querySelectorAll(".eq-subs .eq-row--provider")];
+    expect(providers).toHaveLength(5);
+    fireEvent.click(providers[0].querySelector("button.sub-chip")!);
+    expect(container.querySelector(".sub-picker")).not.toBeNull();
   });
 
   it("shows up under the quota rows in the sidebar", () => {
     const { container } = render(<EdgeQuotaSection quota={{ snapshots: mockProviderSnapshots(), extras: mockQuotaExtras(now.getTime()), descriptors: mockProviderDescriptors(), manual: subs, now }} language="zh-CN" initialOpen subsOpen />);
     const section = container.querySelector(".ep-quota")!;
-    expect(section.lastElementChild?.className).toBe("eq-subs is-open");
+    expect(section.querySelector(".eq-subs")?.className).toBe("eq-subs is-open");
     expect(section.querySelectorAll(".eq-row--sub")).toHaveLength(3);
   });
 
@@ -97,11 +105,11 @@ describe("ManualSubsGroup", () => {
     const { container } = render(<EdgeQuotaSection quota={{ snapshots: mockProviderSnapshots(), extras: mockQuotaExtras(now.getTime()), descriptors: mockProviderDescriptors(), manual: subs, now }} language="zh-CN" />);
     const rows = [...container.querySelectorAll(".ep-quota > .eq-row")];
     expect(rows).toHaveLength(5);
+    expect(container.querySelector(".eq-quota-toggle strong")?.textContent).toBe("额度 · 周重置");
     for (const row of rows.slice(0, 3)) {
       expect(row.querySelectorAll(".eq-barline")).toHaveLength(1);
-      expect(row.querySelector(".eq-barline em")?.textContent).toBe("周");
+      expect(row.querySelector(".eq-barline em")).toBeNull();
       expect(row.querySelector(".eq-barline small")?.textContent).not.toBe("");
-      expect(row.querySelector(".sub-chip")).not.toBeNull();
     }
     expect(rows[0].querySelector(".eq-barline b")?.textContent).toBe("42%");
     expect(rows[3].querySelector(".eq-relay-summary")?.textContent).toBe("今日$35.42/$300");
@@ -127,8 +135,8 @@ describe("ManualSubsGroup", () => {
     const quota = { snapshots: mockProviderSnapshots(), extras: mockQuotaExtras(now.getTime()), descriptors: mockProviderDescriptors(), manual: subs, now };
     const first = render(<EdgeQuotaSection quota={quota} language="zh-CN" />);
     expect(first.container.querySelector(".ep-quota")?.className).toContain("is-collapsed");
-    expect(first.container.querySelector(".eq-subs")?.className).not.toContain("is-open");
-    fireEvent.click(first.container.querySelector(".eq-quota-toggle")!);
+    expect(first.container.querySelector(".eq-subs")).toBeNull();
+    fireEvent.click(first.container.querySelector(".ep-quota > .eq-row")!);
     expect(first.container.querySelectorAll(".eq-row--sub")).toHaveLength(0);
     fireEvent.click(first.container.querySelector(".eq-subs-toggle")!);
     expect(window.localStorage.getItem("cc-quota.edge.quota-open")).toBe("1");
@@ -138,8 +146,49 @@ describe("ManualSubsGroup", () => {
     expect(second.container.querySelector(".ep-quota")?.className).toContain("is-open");
     expect(second.container.querySelectorAll(".ep-quota > .eq-row")[0].querySelectorAll(".eq-barline")).toHaveLength(2);
     expect(second.container.querySelectorAll(".eq-row--sub")).toHaveLength(3);
-    fireEvent.click(second.container.querySelector(".eq-quota-toggle")!);
+    fireEvent.click(second.container.querySelector(".ep-quota > .eq-row")!);
     expect(window.localStorage.getItem("cc-quota.edge.quota-open")).toBe("0");
     expect(window.localStorage.getItem("cc-quota.edge.subs-open")).toBe("1");
+  });
+
+  describe("full collapse of the quota block", () => {
+    const quota = () => ({ snapshots: mockProviderSnapshots(), extras: mockQuotaExtras(now.getTime()), descriptors: mockProviderDescriptors(), manual: subs, now });
+
+    it("renders no source rows when hidden, keeps the title with the lowest source, and the subscription entry still works", () => {
+      const { container } = render(<EdgeQuotaSection quota={quota()} language="zh-CN" initialHidden />);
+      expect(container.querySelectorAll(".ep-quota > .eq-row")).toHaveLength(0);
+      expect(container.querySelector(".eq-quota-toggle strong")?.textContent).toBe("额度 · Codex 最低 42%");
+      expect(container.querySelector(".eq-low")?.className).not.toContain("is-alert");
+      fireEvent.click(container.querySelector(".eq-subs-toggle")!);
+      expect(container.querySelector(".eq-subs")).not.toBeNull();
+    });
+
+    it("turns the summary red at 20 % or less and picks the lowest source", () => {
+      const snapshots = mockProviderSnapshots();
+      snapshots[1] = { ...snapshots[1], weeklyWindow: { ...snapshots[1].weeklyWindow!, remainingPercent: 18 } };
+      const { container } = render(<EdgeQuotaSection quota={{ ...quota(), snapshots }} language="zh-CN" initialHidden />);
+      expect(container.querySelector(".eq-quota-toggle strong")?.textContent).toBe("额度 · Claude 最低 18%");
+      expect(container.querySelector(".eq-low")?.className).toContain("is-alert");
+    });
+
+    it("just says 额度 without percentages, and the caret toggle remembers the hidden state", () => {
+      const { container } = render(<EdgeQuotaSection quota={{ ...quota(), snapshots: [] }} language="zh-CN" initialHidden />);
+      expect(container.querySelector(".eq-quota-toggle strong")?.textContent).toBe("额度");
+      cleanup();
+      const shown = render(<EdgeQuotaSection quota={quota()} language="zh-CN" />);
+      fireEvent.click(shown.container.querySelector(".eq-quota-toggle")!);
+      expect(window.localStorage.getItem("cc-quota.edge.quota-hidden")).toBe("1");
+      expect(shown.container.querySelectorAll(".ep-quota > .eq-row")).toHaveLength(0);
+    });
+
+    it("a click or Enter on any row switches between brief and detailed", () => {
+      const { container } = render(<EdgeQuotaSection quota={quota()} language="zh-CN" initialOpen={false} />);
+      const row = container.querySelector(".ep-quota > .eq-row")!;
+      expect(row.getAttribute("role")).toBe("button");
+      fireEvent.click(row);
+      expect(container.querySelector(".ep-quota")?.className).toContain("is-open");
+      fireEvent.keyDown(container.querySelector(".ep-quota > .eq-row")!, { key: "Enter" });
+      expect(container.querySelector(".ep-quota")?.className).toContain("is-collapsed");
+    });
   });
 });

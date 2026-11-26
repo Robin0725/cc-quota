@@ -173,20 +173,15 @@ export function BoardTab({ data, language, onData, onNotice, onSent, full, onTog
   );
 }
 
-/** Closed drawer: one card at the bottom of the quota page with the numbers; a click opens the drawer. */
+/** Closed drawer: one slim bar at the bottom of the quota page: count on the left, launch button on the right; a click opens the drawer. */
 export function TaskDock({ data, language, hidden, onOpen }: { data: BoardData | null; language: Language; hidden: boolean; onOpen: () => void }) {
   const t = copy[language];
   const sum = boardSummary(data);
   return (
     <button type="button" className={`bt-dock${sum.wait > 0 ? " has-wait" : ""}`} aria-hidden={hidden || undefined} tabIndex={hidden ? -1 : undefined} aria-label={t.drawerOpen} onClick={onOpen}>
-      <i className="bt-grip" aria-hidden="true" />
-      <span className="bt-dock-top">
-        <b className="bt-dock-num">{sum.todo}</b>
-        <span className="bt-dock-copy">
-          <b>{t.boardTodoUnit}</b>
-          <span>{t.dockMeta(sum.projects, sum.doing)}</span>
-        </span>
-        {sum.wait > 0 ? <span className="bt-dock-wait">{t.dockWait(sum.wait)}</span> : null}
+      <span className="bt-dock-l">
+        <b className="bt-dock-num">{sum.todo}</b> {t.boardTodoUnit}
+        {sum.wait > 0 ? <> · <em className="bt-dock-wait">{t.dockWait(sum.wait)}</em></> : null} ›
       </span>
       <span className="bt-dock-go">{t.dockLaunch}</span>
     </button>

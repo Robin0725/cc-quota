@@ -1,7 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Plus } from "@phosphor-icons/react";
 import { setEdgeTyping } from "../lib/bridge";
-import { readEdgeSectionOpen, writeEdgeSectionOpen } from "../lib/edge-sections";
 import { manualRows, parseDay } from "../lib/manual-subs";
 import type { Language, ManualSub } from "../types";
 
@@ -10,64 +9,65 @@ const stop = (event: { stopPropagation: () => void }) => event.stopPropagation()
 const pad = (value: number) => String(value).padStart(2, "0");
 const today = (now: Date) => `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 
-/** 「订阅」 group under the official / relay rows: name + note, and how long is left. */
-export function ManualSubsGroup({ subs, now, language, onSave, onDelete, openId, initialOpen }: {
+/** What the 「订阅」 button on the quota title row says: the most urgent subscription, or just how many there are. */
+export function subsSummary(subs: ManualSub[] | null | undefined, now: Date, language: Language): { text: string | null; critical: boolean; count: number } {
+  const en = language === "en";
+  const rows = manualRows(subs, now, language);
+  const first = rows[0];
+  if (!first) return { text: null, critical: false, count: 0 };
+  const text = first.days === null ? `${first.sub.name} ${first.text}`
+    : first.days < 0 ? (en ? `${first.sub.name} ${-first.days}d overdue` : `${first.sub.name} 已过期${-first.days}天`)
+    : en ? `${first.sub.name} ${first.days}d` : `${first.sub.name} ${first.days}天`;
+  return { text, critical: first.critical, count: rows.length };
+}
+
+/**
+ * The expanded 「订阅」 list under the quota rows (the toggle lives on the quota title row):
+ * `children` are the official / relay rows whose end date can be set, then the hand-typed
+ * subscriptions with name + note and how long is left, then the add button.
+ */
+export function ManualSubsGroup({ subs, now, language, open, onSave, onDelete, openId, children }: {
   subs: ManualSub[];
   now: Date;
   language: Language;
+  open: boolean;
   /** Missing in the browser preview: rows still open the editor, saving just closes it. */
   onSave?: (item: ManualSub) => void;
   onDelete?: (id: string) => void;
   /** Preview only: start with this row's editor open (`""` = the add form). */
   openId?: string;
-  initialOpen?: boolean;
+  children?: ReactNode;
 }) {
   const en = language === "en";
-  const [open, setOpen] = useState(() => initialOpen ?? readEdgeSectionOpen("subs"));
   const [editing, setEditing] = useState<ManualSub | null>(() => {
     if (openId === undefined) return null;
     return subs.find((item) => item.id === openId) ?? { ...EMPTY, startDate: today(now) };
   });
   const rows = manualRows(subs, now, language);
-  const urgent = rows.filter((row) => row.critical);
-  const summaryRows = (urgent.length > 0 ? urgent : rows).slice(0, urgent.length > 0 ? 2 : 1);
-  const toggle = () => {
-    const next = !open;
-    setOpen(next);
-    writeEdgeSectionOpen("subs", next);
-  };
-  const summaryText = (row: (typeof rows)[number]) => {
-    if (row.days === null) return `${row.sub.name} ${row.text}`;
-    if (row.days < 0) return en ? `${-row.days}d overdue` : `已过期 ${-row.days}天`;
-    return en ? `${row.sub.name} ${row.days}d` : `${row.sub.name} ${row.days}天`;
-  };
   return (
     <>
-      <div className={`eq-subs${open ? " is-open" : ""}`} role="group" aria-label={en ? "Subscriptions" : "订阅"}>
-        <button type="button" className="eq-section-toggle eq-subs-toggle" aria-expanded={open} onPointerDown={stop} onClick={(event) => { stop(event); toggle(); }}>
-          <span className="eq-caret" aria-hidden="true">{open ? "▾" : "▸"}</span>
-          <strong>{en ? "Subscriptions" : "订阅"}</strong>
-          {!open ? <span className="eq-sub-alerts">{summaryRows.map((row) => <span className={`sub-chip eq-sub-summary-chip${row.critical ? " sub-chip--critical" : ""}`} key={row.sub.id}>{summaryText(row)}</span>)}</span> : null}
-          <span className="eq-sub-count">{en ? `All ${rows.length}` : `全部 ${rows.length}`}</span>
-        </button>
-        {open ? rows.map((row) => (
-          <button type="button" className="eq-row eq-row--sub" key={row.sub.id}
-            title={en ? "Click to edit" : "点击修改"}
-            onPointerDown={stop}
-            onClick={(event) => { stop(event); setEditing(row.sub); }}>
-            <span className="eq-head">
-              <i aria-hidden="true" />
-              <strong>{row.sub.name}</strong>
-              <span className={`sub-chip sub-chip--compact${row.critical ? " sub-chip--critical" : ""}`}>{row.text}</span>
-            </span>
-            {row.sub.note ? <span className="eq-line eq-line--note"><span>{row.sub.note}</span></span> : null}
+      {open ? (
+        <div className="eq-subs is-open" role="group" aria-label={en ? "Subscriptions" : "订阅"}>
+          {children}
+          {rows.map((row) => (
+            <button type="button" className="eq-row eq-row--sub" key={row.sub.id}
+              title={en ? "Click to edit" : "点击修改"}
+              onPointerDown={stop}
+              onClick={(event) => { stop(event); setEditing(row.sub); }}>
+              <span className="eq-head">
+                <i aria-hidden="true" />
+                <strong>{row.sub.name}</strong>
+                <span className={`sub-chip sub-chip--compact${row.critical ? " sub-chip--critical" : ""}`}>{row.text}</span>
+              </span>
+              {row.sub.note ? <span className="eq-line eq-line--note"><span>{row.sub.note}</span></span> : null}
+            </button>
+          ))}
+          <button type="button" className="eq-add" onPointerDown={stop}
+            onClick={(event) => { stop(event); setEditing({ ...EMPTY, startDate: today(now) }); }}>
+            <Plus size={10} weight="bold" aria-hidden="true" />{en ? "Subscription" : "订阅"}
           </button>
-        )) : null}
-        {open ? <button type="button" className="eq-add" onPointerDown={stop}
-          onClick={(event) => { stop(event); setEditing({ ...EMPTY, startDate: today(now) }); }}>
-          <Plus size={10} weight="bold" aria-hidden="true" />{en ? "Subscription" : "订阅"}
-        </button> : null}
-      </div>
+        </div>
+      ) : null}
       {editing ? (
         <ManualSubEditor
           initial={editing}

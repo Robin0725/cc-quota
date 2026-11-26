@@ -1,8 +1,9 @@
-export type EdgeCollapsibleSection = "quota" | "subs";
+export type EdgeCollapsibleSection = "quota" | "subs" | "quotaHidden";
 
 const STORAGE_KEYS: Record<EdgeCollapsibleSection, string> = {
   quota: "cc-quota.edge.quota-open",
   subs: "cc-quota.edge.subs-open",
+  quotaHidden: "cc-quota.edge.quota-hidden",
 };
 
 export function readEdgeSectionOpen(section: EdgeCollapsibleSection): boolean {

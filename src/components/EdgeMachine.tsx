@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { CaretDown } from "@phosphor-icons/react";
 import { copy } from "../lib/i18n";
-import { BUTLER_GROWTH_MIN_G, butlerAgeHours, butlerMode, butlerStale, diskAlert, formatClock, formatElapsed, formatG, formatGigabytes, formatProcessMemory, memoryAlert, pathTail, unityKindLabel } from "../lib/machine";
+import { BUTLER_GROWTH_MIN_G, butlerAgeHours, butlerMode, butlerStale, diskAlert, formatClock, formatElapsed, formatG, formatProcessMemory, memoryAlert, pathTail, unityKindLabel } from "../lib/machine";
 import type { ButlerStatus, Language, MachineStatus } from "../types";
 
 const STORAGE_KEY = "cc-quota.edge.machine-open";
@@ -26,12 +26,15 @@ function writeOpen(value: boolean): void {
  * Sidebar "this Mac" row: memory %, free disk, Unity count; click to list every Unity process.
  * Uses the same status and alert thresholds as the orb's MachineCard.
  */
-export function EdgeMachine({ status, language, initialOpen, butler, nowSeconds, onRunButler, onOpenReport }: {
+export function EdgeMachine({ status, language, initialOpen, butler, nowSeconds, background, backgroundTitle, onRunButler, onOpenReport }: {
   status: MachineStatus | null;
   language: Language;
   initialOpen?: boolean;
   butler?: ButlerStatus | null;
   nowSeconds?: number;
+  /** Whole-machine background jobs (Unity + Codex); shown in the short line only when above zero. */
+  background?: number;
+  backgroundTitle?: string;
   onRunButler?: () => void;
   onOpenReport?: () => void;
 }) {
@@ -49,13 +52,14 @@ export function EdgeMachine({ status, language, initialOpen, butler, nowSeconds,
   const rows = [...(status?.unity ?? [])].sort((a, b) => b.elapsedSeconds - a.elapsedSeconds);
   return (
     <section className={`ep-machine${open ? " is-open" : ""}`} aria-label={t.machineTitle}>
-      <button type="button" className="ep-machine-head" aria-expanded={open} onClick={toggle}>
-        <strong>{t.machineTitle}</strong>
+      <button type="button" className="ep-machine-head" aria-expanded={open} aria-label={t.machineTitle} onClick={toggle}>
         <span className={memoryHigh ? "is-alert" : ""} title={memoryHigh ? t.machineMemoryHigh : undefined}>{t.machineMemory} {memory === null ? "—" : `${Math.round(memory)}%`}</span>
-        <span className={diskLow ? "is-alert" : ""} title={diskLow ? t.machineDiskLow : undefined}>{t.machineDisk} {status?.disk ? t.machineDiskFree(formatGigabytes(status.disk.freeBytes)) : "—"}</span>
-        <span>{unityCount === null ? "Unity —" : `Unity ${unityCount}`}</span>
+        <span className="ep-machine-dot" aria-hidden="true">·</span>
+        <span className={diskLow ? "is-alert" : ""} title={diskLow ? t.machineDiskLow : undefined}>{t.machineDisk} {status?.disk ? `${Math.round(status.disk.freeBytes / 1e9)}G` : "—"}</span>
+        {background && background > 0 ? <><span className="ep-machine-dot" aria-hidden="true">·</span><span title={backgroundTitle}>{t.machineBackground} {background}</span></> : null}
         <CaretDown size={9} weight="bold" className="ep-machine-caret" aria-hidden="true" />
       </button>
+      {open ? <p className="ep-machine-sum">{unityCount === null ? "Unity —" : `Unity ${unityCount}`}</p> : null}
       {open ? (
         rows.length > 0 ? (
           <ul className="ep-machine-rows">
