@@ -1119,5 +1119,7 @@ button.sub-chip--critical:hover { background: #ad2a1a; }
 .eq-quota-bar .eq-quota-toggle { min-width: 0; overflow: hidden; flex: 1 1 auto; }
 .eq-quota-bar .eq-quota-toggle > strong { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .eq-quota-bar .eq-subs-toggle { flex: 0 1 auto; max-width: 52%; }
-.eq-quota-bar .eq-quota-toggle { flex: 0 0 auto; max-width: 66%; }
-.eq-quota-bar .eq-subs-toggle { flex: 1 1 0; max-width: none; text-align: right; }
+/* 11-26 real app (WKWebView + 130% zoom) cut the title to 「额度 · Codex …」 with room to spare:
+   the title takes whatever the subs entry leaves, instead of trusting its own measured width. */
+.eq-quota-bar .eq-quota-toggle { flex: 1 1 auto; max-width: none; }
+.eq-quota-bar .eq-subs-toggle { flex: 0 0 auto; max-width: 50%; text-align: right; }
