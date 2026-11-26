@@ -81,7 +81,7 @@ describe("ManualSubsGroup", () => {
   it("says 订阅 N when nothing is urgent", () => {
     const quota = { snapshots: mockProviderSnapshots(), extras: null, descriptors: mockProviderDescriptors(), manual: [subs[1]], now };
     const { container } = render(<EdgeQuotaSection quota={quota} language="zh-CN" initialOpen />);
-    expect(container.querySelector(".eq-subs-toggle")?.textContent).toBe("订阅 即梦会员 16天 ›");
+    expect(container.querySelector(".eq-subs-toggle")?.textContent).toBe("订阅 1 ›");
   });
 
   it("keeps the end-date setting of every official and relay source reachable inside the subscription list", () => {
@@ -157,7 +157,7 @@ describe("ManualSubsGroup", () => {
     it("renders no source rows when hidden, keeps the title with the lowest source, and the subscription entry still works", () => {
       const { container } = render(<EdgeQuotaSection quota={quota()} language="zh-CN" initialHidden />);
       expect(container.querySelectorAll(".ep-quota > .eq-row")).toHaveLength(0);
-      expect(container.querySelector(".eq-quota-toggle strong")?.textContent).toBe("额度 · Codex 最低 42%");
+      expect(container.querySelector(".eq-quota-toggle strong")?.textContent).toBe("额度 · Codex 42%");
       expect(container.querySelector(".eq-low")?.className).not.toContain("is-alert");
       fireEvent.click(container.querySelector(".eq-subs-toggle")!);
       expect(container.querySelector(".eq-subs")).not.toBeNull();
@@ -167,7 +167,7 @@ describe("ManualSubsGroup", () => {
       const snapshots = mockProviderSnapshots();
       snapshots[1] = { ...snapshots[1], weeklyWindow: { ...snapshots[1].weeklyWindow!, remainingPercent: 18 } };
       const { container } = render(<EdgeQuotaSection quota={{ ...quota(), snapshots }} language="zh-CN" initialHidden />);
-      expect(container.querySelector(".eq-quota-toggle strong")?.textContent).toBe("额度 · Claude 最低 18%");
+      expect(container.querySelector(".eq-quota-toggle strong")?.textContent).toBe("额度 · Claude 18%");
       expect(container.querySelector(".eq-low")?.className).toContain("is-alert");
     });
 

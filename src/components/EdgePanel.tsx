@@ -175,7 +175,7 @@ export function EdgeQuotaSection({ quota, language, onSetExpiry, onSaveManual, o
     .flatMap((snapshot) => windowsOf(snapshot).map((item) => ({ name: name(snapshot), percent: clampPercent(item.remainingPercent) })))
     .reduce<{ name: string; percent: number } | null>((best, item) => (best === null || item.percent < best.percent ? item : best), null);
   const lowAlert = lowest !== null && (lowest.percent <= 20 || quotaTier(lowest.percent) === "critical");
-  const title = hidden ? (language === "en" ? (lowest ? `Quota · ${lowest.name} lowest ` : "Quota") : (lowest ? `额度 · ${lowest.name} 最低 ` : "额度")) : language === "en" ? (weeklyOnly ? "Quota · weekly reset" : "Quota") : (weeklyOnly ? "额度 · 周重置" : "额度");
+  const title = hidden ? (language === "en" ? (lowest ? `Quota · ${lowest.name} ` : "Quota") : (lowest ? `额度 · ${lowest.name} ` : "额度")) : language === "en" ? (weeklyOnly ? "Quota · weekly reset" : "Quota") : (weeklyOnly ? "额度 · 周重置" : "额度");
   // Date setting lives in the subscription list; a row only shows its chip when the end is near or past.
   const dated = (id: string) => Boolean(quota.extras?.expiry[id]?.expiresAt);
   const summary = subsSummary(quota.manual, now, language);
@@ -204,7 +204,7 @@ export function EdgeQuotaSection({ quota, language, onSetExpiry, onSaveManual, o
         {showSubs ? (
           <button type="button" className={`eq-subs-toggle${subsShown ? " is-open" : ""}`} aria-expanded={subsShown} onClick={toggleSubs}>
             {language === "en" ? "Subs" : "订阅"}{" "}
-            {summary.text ? <em className={summary.critical ? "is-critical" : undefined}>{summary.text}</em> : subsCount > 0 ? <em>{subsCount}</em> : null} ›
+            {summary.text && summary.critical ? <em className="is-critical">{summary.text}</em> : subsCount > 0 ? <em>{subsCount}</em> : null} ›
           </button>
         ) : null}
       </div>
