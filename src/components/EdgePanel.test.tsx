@@ -7,6 +7,8 @@ import { mockMachineStatus, mockMachineStatusAlert, mockBackgroundWindows, mockC
 
 const now = 1_790_000_000;
 
+const openMenu = (container: HTMLElement) => { fireEvent.click(container.querySelector(".ep-menu-toggle")!); };
+
 describe("EdgePanel", () => {
   afterEach(cleanup);
 
@@ -14,7 +16,8 @@ describe("EdgePanel", () => {
     const { container } = render(<EdgePanel preview={{ report: { windows: mockClaudeWindows(now), machine: { unity: 1, codex: 2 } }, nowSeconds: now }} />);
     const counts = container.querySelector(".ep-counts")!;
     expect(counts.getAttribute("title")).toBe("终端 9 · 等你 2");
-    expect([...counts.querySelectorAll(".ep-count")].map((item) => [item.className.replace("ep-count", "").trim(), item.textContent])).toEqual([["", "9"], ["ep-count--needsYou", "2"], ["ep-count--approval", "1"], ["ep-count--external", "2"], ["ep-count--working", "2"]]);
+    expect([...counts.querySelectorAll(".ep-count")].map((item) => [item.className.replace("ep-count", "").trim(), item.textContent])).toEqual([["", "9"], ["ep-count--needsYou", "2"], ["ep-count--approval", "1"], ["ep-count--external", "2"], ["ep-count--working", "2"], ["ep-count--bg", "后台 3"]]);
+    expect(counts.querySelector(".ep-count--bg")?.getAttribute("title")).toBe("全机后台：Unity 1 · Codex 2");
     const rows = [...container.querySelectorAll(".ep-row")];
     expect(rows).toHaveLength(9);
     expect(rows[0].querySelector("strong")?.textContent).toBe("战斗");
@@ -104,19 +107,24 @@ describe("EdgePanel sidebar controls", () => {
 
   it("switches between slide, pinned on top and ordinary window", () => {
     const { container } = render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now }} />);
+    openMenu(container);
     const button = container.querySelector(".ep-mode")!;
     expect(container.querySelectorAll(".ep-mode")).toHaveLength(1);
     expect(button.getAttribute("data-mode")).toBe("slide");
     expect(button.getAttribute("aria-label")).toBe("现在：滑出，点一下换成置顶");
     fireEvent.click(button);
-    expect(button.getAttribute("data-mode")).toBe("pin");
-    expect(button.getAttribute("title")).toBe("现在：置顶，点一下换成普通窗口");
+    expect(container.querySelector(".ep-menu")).toBeNull();
+    openMenu(container);
+    expect(container.querySelector(".ep-mode")!.getAttribute("data-mode")).toBe("pin");
+    expect(container.querySelector(".ep-mode")!.getAttribute("title")).toBe("现在：置顶，点一下换成普通窗口");
     expect(container.querySelector(".edge-panel")?.className).toContain("is-pinned");
-    fireEvent.click(button);
-    expect(button.getAttribute("data-mode")).toBe("window");
-    expect(button.getAttribute("aria-label")).toBe("现在：普通窗口，点一下换成滑出");
-    fireEvent.click(button);
-    expect(button.getAttribute("data-mode")).toBe("slide");
+    fireEvent.click(container.querySelector(".ep-mode")!);
+    openMenu(container);
+    expect(container.querySelector(".ep-mode")!.getAttribute("data-mode")).toBe("window");
+    expect(container.querySelector(".ep-mode")!.getAttribute("aria-label")).toBe("现在：普通窗口，点一下换成滑出");
+    fireEvent.click(container.querySelector(".ep-mode")!);
+    openMenu(container);
+    expect(container.querySelector(".ep-mode")!.getAttribute("data-mode")).toBe("slide");
     expect(container.querySelector(".edge-panel")?.className).not.toContain("is-pinned");
   });
 
@@ -165,6 +173,7 @@ describe("EdgePanel sidebar controls", () => {
     expect(container.querySelectorAll(".ep-group")).toHaveLength(0);
     // By state (default): 等你, then idle, then work.
     expect([...container.querySelectorAll(".ep-row strong")].map((n) => n.textContent)).toEqual(["丙", "甲", "散", "乙"]);
+    openMenu(container);
     fireEvent.click(container.querySelector(".ep-sort-toggle")!);
     const heads = [...container.querySelectorAll(".ep-group-head")].map((n) => n.textContent);
     expect(heads).toEqual(["不渡2", "僵尸列车1", "其他1"]);
@@ -173,6 +182,7 @@ describe("EdgePanel sidebar controls", () => {
     unmount();
     const again = render(<EdgePanel preview={{ report, nowSeconds: now }} />);
     expect(again.container.querySelectorAll(".ep-group")).toHaveLength(3);
+    openMenu(again.container);
     fireEvent.click(again.container.querySelector(".ep-sort-toggle")!);
     expect(again.container.querySelectorAll(".ep-group")).toHaveLength(0);
     expect(window.localStorage.getItem("cc-quota:windows-sort")).toBe("state");
@@ -191,6 +201,7 @@ describe("EdgePanel sidebar controls", () => {
   it("text size steps by 10% between 80% and 160%", () => {
     const { container } = render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now }} />);
     expect(container.querySelector(".ep-font")).toBeNull();
+    openMenu(container);
     fireEvent.click(container.querySelector(".ep-font-toggle")!);
     const [smaller, larger] = Array.from(container.querySelectorAll<HTMLButtonElement>(".ep-font .ep-pin"));
     for (let i = 0; i < 10; i += 1) fireEvent.click(larger);
@@ -249,18 +260,22 @@ describe("EdgePanel sidebar controls", () => {
     expect(unknown.getAttribute("title")).toContain("没填充值总额");
   });
 
-  it("keeps an official source without a reading, so its subscription date stays reachable", () => {
+  it("hides an official source that cannot be read or is signed out, and shows it again once it reads; its date stays editable in the subscription list", () => {
     const fixed = new Date();
     const [codex, claude] = mockProviderSnapshots();
     const failed = { ...claude, shortWindow: null, weeklyWindow: null, status: "unavailable" as const, message: "HTTP 401" };
-    const quota = { snapshots: [codex, failed], extras: mockQuotaExtras(fixed.getTime()), descriptors: mockProviderDescriptors(), now: fixed };
-    const { container } = render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now, quota, quotaOpen: true }} />);
-    const row = [...container.querySelectorAll(".eq-row")][1];
-    expect(row.querySelector("strong")?.textContent).toBe("Claude");
-    expect(row.querySelector(".eq-line")?.textContent).toBe("读不到");
-    expect(row.querySelector(".eq-line")?.getAttribute("title")).toMatch(/前 · HTTP 401$/);
-    expect(row.querySelector(".eq-age")).toBeNull();
-    expect(row.querySelector(".sub-chip")).toBeNull();
+    const names = (snapshots: typeof mockProviderSnapshots extends () => infer R ? R : never) => {
+      const quota = { snapshots, extras: mockQuotaExtras(fixed.getTime()), descriptors: mockProviderDescriptors(), now: fixed };
+      const { container } = render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now, quota, quotaOpen: true, subsOpen: true }} />);
+      const rows = [...container.querySelectorAll(".ep-quota > .eq-row")].map((row) => row.querySelector("strong")?.textContent);
+      const dates = [...container.querySelectorAll(".eq-subs .eq-row--provider strong")].map((n) => n.textContent);
+      cleanup();
+      return { rows, dates };
+    };
+    expect(names([codex, failed]).rows).toEqual(["Codex", "Claude 中转", "Codex 中转"]);
+    expect(names([codex, failed]).dates).toContain("Claude");
+    expect(names([codex, { ...claude, shortWindow: null, weeklyWindow: null, status: "signed_out" as const }]).rows).not.toContain("Claude");
+    expect(names([codex, claude]).rows).toContain("Claude");
   });
 
   it("shows the 本机 row, expands Unity detail on click and flags tight memory", () => {
@@ -279,7 +294,8 @@ describe("EdgePanel sidebar controls", () => {
     expect(container.querySelectorAll(".ep-machine-rows li")).toHaveLength(0);
     cleanup();
     const busy = render(<EdgePanel preview={{ report: { windows: mockClaudeWindows(now), machine: { unity: 1, codex: 2 } }, nowSeconds: now, machine: mockMachineStatus(), machineOpen: false }} />);
-    expect(busy.container.querySelector(".ep-machine-head")?.textContent).toContain("后台 3");
+    expect(busy.container.querySelector(".ep-machine-head")?.textContent).not.toContain("后台");
+    expect(busy.container.querySelector(".ep-header .ep-count--bg")?.textContent).toBe("后台 3");
     cleanup();
     const alert = render(<EdgePanel preview={{ report, nowSeconds: now, machine: mockMachineStatusAlert() }} />);
     expect(alert.container.querySelectorAll(".ep-machine-head .is-alert")).toHaveLength(2);
@@ -323,6 +339,30 @@ describe("EdgePanel sidebar controls", () => {
 
     it("renders nothing without butler data", () => {
       expect(show(undefined).querySelector(".ep-butler")).toBeNull();
+    });
+  });
+
+  describe("toolbar ⋯ menu", () => {
+    it("keeps only ＋ and ⋯ on the toolbar and opens sort, text size and mode inside the menu", () => {
+      const { container } = render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now }} />);
+      expect([...container.querySelectorAll(".ep-header > .ep-pin, .ep-header .ep-menu-toggle")].map((b) => b.className.split(" ").find((c) => c.endsWith("-toggle")))).toEqual(["ep-launch-toggle", "ep-menu-toggle"]);
+      expect(container.querySelector(".ep-menu")).toBeNull();
+      openMenu(container);
+      const items = [...container.querySelectorAll(".ep-menu [role=menuitem]")];
+      expect(items.map((item) => item.textContent)).toEqual(["按状态", "字号", "滑出"]);
+      fireEvent.click(container.querySelector(".ep-font-toggle")!);
+      expect(container.querySelector(".ep-menu")).toBeNull();
+      expect(container.querySelector(".ep-font input[type=range]")).not.toBeNull();
+    });
+
+    it("closes on Esc and on a press outside", () => {
+      const { container } = render(<EdgePanel preview={{ report: mockClaudeWindowsReport(now), nowSeconds: now }} />);
+      openMenu(container);
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(container.querySelector(".ep-menu")).toBeNull();
+      openMenu(container);
+      fireEvent.pointerDown(container.querySelector(".ep-rows")!);
+      expect(container.querySelector(".ep-menu")).toBeNull();
     });
   });
 });

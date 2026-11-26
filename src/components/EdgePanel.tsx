@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
-import { AppWindow, Crown, Minus, Plus, FolderSimple, PushPin, TerminalWindow, TextAa } from "@phosphor-icons/react";
+import { AppWindow, Crown, DotsThree, Minus, Plus, FolderSimple, PushPin, TerminalWindow, TextAa } from "@phosphor-icons/react";
 import { LaunchMenu } from "./LaunchMenu";
 import { EdgeMachine } from "./EdgeMachine";
 import { BoardTab, TaskDock, TaskDrawer, type BoardNotice } from "./BoardTab";
@@ -170,12 +170,7 @@ export function EdgeQuotaSection({ quota, language, onSetExpiry, onSaveManual, o
   const anyShort = shownOfficials.some((snapshot) => (open ? snapshot.shortWindow : snapshot.weeklyWindow ? null : snapshot.shortWindow));
   const anyWeekly = shownOfficials.some((snapshot) => snapshot.weeklyWindow);
   const weeklyOnly = anyWeekly && !anyShort;
-  const windowsOf = (snapshot: ProviderSnapshot) => [snapshot.shortWindow, snapshot.weeklyWindow].filter((item): item is UsageWindow => item !== null);
-  const lowest = shownOfficials
-    .flatMap((snapshot) => windowsOf(snapshot).map((item) => ({ name: name(snapshot), percent: clampPercent(item.remainingPercent) })))
-    .reduce<{ name: string; percent: number } | null>((best, item) => (best === null || item.percent < best.percent ? item : best), null);
-  const lowAlert = lowest !== null && (lowest.percent <= 20 || quotaTier(lowest.percent) === "critical");
-  const title = hidden ? (language === "en" ? (lowest ? `Quota · ${lowest.name} ` : "Quota") : (lowest ? `额度 · ${lowest.name} ` : "额度")) : language === "en" ? (weeklyOnly ? "Quota · weekly reset" : "Quota") : (weeklyOnly ? "额度 · 周重置" : "额度");
+  const title = hidden ? (language === "en" ? "Quota" : "额度") : language === "en" ? (weeklyOnly ? "Quota · weekly reset" : "Quota") : (weeklyOnly ? "额度 · 周重置" : "额度");
   // Date setting lives in the subscription list; a row only shows its chip when the end is near or past.
   const dated = (id: string) => Boolean(quota.extras?.expiry[id]?.expiresAt);
   const summary = subsSummary(quota.manual, now, language);
@@ -199,7 +194,7 @@ export function EdgeQuotaSection({ quota, language, onSetExpiry, onSaveManual, o
       <div className="eq-quota-bar">
         <button type="button" className="eq-section-toggle eq-quota-toggle" aria-expanded={!hidden} onClick={toggleHidden}>
           <span className="eq-caret" aria-hidden="true">{hidden ? "▸" : "▾"}</span>
-          <strong>{title}{hidden && lowest ? <span className={lowAlert ? "eq-low is-alert" : "eq-low"}>{lowest.percent}%</span> : null}</strong>
+          <strong>{title}</strong>
         </button>
         {showSubs ? (
           <button type="button" className={`eq-subs-toggle${subsShown ? " is-open" : ""}`} aria-expanded={subsShown} onClick={toggleSubs}>
@@ -208,7 +203,8 @@ export function EdgeQuotaSection({ quota, language, onSetExpiry, onSaveManual, o
           </button>
         ) : null}
       </div>
-      {hidden ? null : officials.map((snapshot) => {
+      {/* Sources that cannot be read (or are signed out) stay out of the sidebar until they read again; their dates stay editable in the subscription list. */}
+      {hidden ? null : shownOfficials.map((snapshot) => {
         const shown = isSnapshotDisplayable(snapshot, now);
         const chip = alertChip(snapshot.provider, name(snapshot));
         const age = snapshot.status === "ok" ? undefined : ageText(snapshot.updatedAt, now, language) ?? undefined;
@@ -406,6 +402,8 @@ export function EdgePanel({ preview }: Props) {
   const [windowed, setWindowed] = useState(false);
   const [font, setFont] = useState(100);
   const [fontOpen, setFontOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLSpanElement>(null);
   const [launchOpen, setLaunchOpen] = useState(false);
   const [sort, setSort] = useState<WindowsSort>(() => preview?.sort ?? readWindowsSort());
   const chooseSort = () => {
@@ -576,6 +574,16 @@ export function EdgePanel({ preview }: Props) {
     return () => window.removeEventListener("keydown", onKey);
   }, [preview]);
 
+  // The 「⋯」 menu closes on a press outside it or on Esc (Esc then does not also close the panel).
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (event: PointerEvent) => { if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false); };
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") { event.stopPropagation(); setMenuOpen(false); } };
+    document.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("keydown", onKey, true);
+    return () => { document.removeEventListener("pointerdown", onDown, true); window.removeEventListener("keydown", onKey, true); };
+  }, [menuOpen]);
+
   const sorted = useMemo(() => sortWindows(report.windows), [report.windows]);
   const groups = useMemo(() => (sort === "project" ? groupByProject(report.windows) : []), [report.windows, sort]);
   const waiting = sorted.filter((item) => summaryState(item) === "needsYou").length;
@@ -698,7 +706,7 @@ export function EdgePanel({ preview }: Props) {
             <button type="button" role="radio" aria-checked={away === true} className={`ep-away-option ep-away-option--out${away === true ? " is-on" : ""}`} disabled={awayBusy} onClick={() => chooseAway(true)}>{t.awayOut}</button>
           </div>
           {/* At home is the default and needs no note (Kimi review 10-14); away says what it changes. */}
-          {preview && !preview.machine ? null : <EdgeMachine background={machineBackground} backgroundTitle={machineTitle} status={machine} language={language} initialOpen={preview?.machineOpen} butler={butler} nowSeconds={preview?.nowSeconds} onRunButler={() => { setButler((previous) => (previous ? { ...previous, running: true } : previous)); void runButlerNow().catch(() => undefined); }} onOpenReport={() => { void openButlerReport().catch(() => undefined); }} />}
+          {preview && !preview.machine ? null : <EdgeMachine status={machine} language={language} initialOpen={preview?.machineOpen} butler={butler} nowSeconds={preview?.nowSeconds} onRunButler={() => { setButler((previous) => (previous ? { ...previous, running: true } : previous)); void runButlerNow().catch(() => undefined); }} onOpenReport={() => { void openButlerReport().catch(() => undefined); }} />}
           {away ? <p className="ep-away-note">{t.awayOutNote}</p> : null}
         </section>
         <EdgeQuotaSection quota={quota} language={language} look={quotaLook} initialOpen={preview?.quotaOpen} initialHidden={preview?.quotaHidden} subsOpen={preview?.subsOpen} onSetExpiry={preview ? undefined : saveExpiry} onSaveManual={preview ? undefined : saveManual} onDeleteManual={preview ? undefined : removeManual} />
@@ -709,19 +717,29 @@ export function EdgePanel({ preview }: Props) {
               const count = counts(sorted, state);
               return count ? <span key={state} className={`ep-count ep-count--${state}`}><i className={`ep-dot ep-dot--${state}`} aria-hidden="true" />{count}</span> : null;
             })}
+            {machineBackground > 0 ? <span className="ep-count ep-count--bg" title={machineTitle}>{t.machineBackground} {machineBackground}</span> : null}
           </strong>
-          <button type="button" className={`ep-pin ep-sort-toggle${sort === "project" ? " is-on" : ""}`} aria-pressed={sort === "project"} aria-label={sort === "project" ? t.sortByProject : t.sortByState} title={sort === "project" ? t.sortByProject : t.sortByState} onClick={chooseSort}>
-            <FolderSimple size={14} weight={sort === "project" ? "fill" : "regular"} aria-hidden="true" />
-          </button>
           <button type="button" className={`ep-pin ep-launch-toggle${launchOpen ? " is-open" : ""}`} aria-expanded={launchOpen} aria-label={t.launchOpen} title={t.launchOpen} onClick={() => setLaunchOpen((value) => !value)}>
             <Plus size={15} weight="bold" aria-hidden="true" />
           </button>
-          <button type="button" className={`ep-pin ep-font-toggle${fontOpen ? " is-open" : ""}`} aria-expanded={fontOpen} aria-label={t.edgeFont} title={t.edgeFont} onClick={() => setFontOpen((value) => !value)}>
-            <TextAa size={15} weight="bold" aria-hidden="true" />
-          </button>
-          <button type="button" className={`ep-pin ep-mode ep-mode--${mode}${mode === "slide" ? "" : " is-on"}`} aria-label={modeLabel} title={modeLabel} data-mode={mode} onClick={cycleMode}>
-            {mode === "window" ? <AppWindow size={14} weight="fill" aria-hidden="true" /> : <PushPin size={14} weight={mode === "pin" ? "fill" : "regular"} aria-hidden="true" />}
-          </button>
+          <span className="ep-menu-wrap" ref={menuRef}>
+            <button type="button" className={`ep-pin ep-menu-toggle${menuOpen ? " is-open" : ""}${mode !== "slide" ? " is-on" : ""}`} aria-haspopup="menu" aria-expanded={menuOpen} aria-label={t.edgeMore} title={t.edgeMore} onClick={() => setMenuOpen((value) => !value)}>
+              <DotsThree size={16} weight="bold" aria-hidden="true" />
+            </button>
+            {menuOpen ? (
+              <div className="ep-menu" role="menu">
+                <button type="button" role="menuitem" className={`ep-menu-item ep-sort-toggle${sort === "project" ? " is-on" : ""}`} aria-label={sort === "project" ? t.sortByProject : t.sortByState} onClick={() => { chooseSort(); setMenuOpen(false); }}>
+                  <FolderSimple size={14} weight={sort === "project" ? "fill" : "regular"} aria-hidden="true" /><span>{sort === "project" ? t.sortByProject : t.sortByState}</span>
+                </button>
+                <button type="button" role="menuitem" className={`ep-menu-item ep-font-toggle${fontOpen ? " is-open" : ""}`} aria-expanded={fontOpen} aria-label={t.edgeFont} onClick={() => { setFontOpen((value) => !value); setMenuOpen(false); }}>
+                  <TextAa size={14} weight="bold" aria-hidden="true" /><span>{t.edgeFont}</span>
+                </button>
+                <button type="button" role="menuitem" className={`ep-menu-item ep-mode ep-mode--${mode}${mode === "slide" ? "" : " is-on"}`} aria-label={modeLabel} title={modeLabel} data-mode={mode} onClick={() => { cycleMode(); setMenuOpen(false); }}>
+                  {mode === "window" ? <AppWindow size={14} weight="fill" aria-hidden="true" /> : <PushPin size={14} weight={mode === "pin" ? "fill" : "regular"} aria-hidden="true" />}<span>{t.edgeModeName[mode]}</span>
+                </button>
+              </div>
+            ) : null}
+          </span>
         </header>
         {fontOpen ? (
           <div className="ep-font" role="group" aria-label={t.edgeFont}>

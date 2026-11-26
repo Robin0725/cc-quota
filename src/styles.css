@@ -1112,8 +1112,6 @@ button.sub-chip--critical:hover { background: #ad2a1a; }
 .bt-dock .bt-dock-go { flex: 0 0 auto; height: 28px; padding: 0 12px; display: grid; place-items: center; border-radius: 9px; font-size: 11.5px; line-height: 1; box-shadow: none; }
 .eq-row--provider { margin: 0; }
 /* 额度全收起: the summary after the title; red at ≤ 20 % left. Rows toggle 简略/详细 on click. */
-.eq-low { font-variant-numeric: tabular-nums; }
-.eq-low.is-alert { color: var(--eq-critical); }
 .ep-quota .eq-row[role="button"] { cursor: pointer; }
 .ep-quota .eq-row[role="button"]:focus-visible { outline: 1.5px solid rgba(47, 111, 237, 0.76); outline-offset: 1px; border-radius: 6px; }
 .eq-quota-bar .eq-quota-toggle { min-width: 0; overflow: hidden; flex: 1 1 auto; }
@@ -1123,3 +1121,14 @@ button.sub-chip--critical:hover { background: #ad2a1a; }
    the title takes whatever the subs entry leaves, instead of trusting its own measured width. */
 .eq-quota-bar .eq-quota-toggle { flex: 1 1 auto; max-width: none; }
 .eq-quota-bar .eq-subs-toggle { flex: 0 0 auto; max-width: 50%; text-align: right; }
+/* Toolbar 「⋯」 menu: sort, text size and pin / window mode live in one small popover. */
+.ep-header { position: relative; }
+.ep-header .ep-count--bg { color: var(--ep-muted); font-size: 11px; font-weight: 650; }
+.ep-menu-wrap { position: relative; flex: 0 0 auto; display: inline-flex; }
+.ep-menu { position: absolute; z-index: 40; top: calc(100% + 4px); right: 0; min-width: 132px; display: flex; flex-direction: column; gap: 1px; padding: 4px; border: 1px solid var(--ep-border); border-radius: 10px; color: var(--ep-text); background: #fff; box-shadow: 0 10px 26px rgba(30, 38, 52, 0.2); }
+.ep-menu-item { display: flex; align-items: center; gap: 8px; width: 100%; margin: 0; padding: 6px 8px; border: 0; border-radius: 7px; color: inherit; background: transparent; font: inherit; font-size: 12px; font-weight: 640; text-align: left; white-space: nowrap; cursor: pointer; }
+.ep-menu-item:hover { background: var(--ep-row-hover); }
+.ep-menu-item.is-on { color: #2f6fed; }
+.ep-menu-item:focus-visible { outline: 1.5px solid rgba(47, 111, 237, 0.76); outline-offset: -1px; }
+.edge-panel--dark .ep-menu { background: #2a2f38; box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5); }
+@media (prefers-color-scheme: dark) { .ep-menu { background: #2a2f38; box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5); } }

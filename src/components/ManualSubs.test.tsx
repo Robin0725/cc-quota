@@ -154,24 +154,21 @@ describe("ManualSubsGroup", () => {
   describe("full collapse of the quota block", () => {
     const quota = () => ({ snapshots: mockProviderSnapshots(), extras: mockQuotaExtras(now.getTime()), descriptors: mockProviderDescriptors(), manual: subs, now });
 
-    it("renders no source rows when hidden, keeps the title with the lowest source, and the subscription entry still works", () => {
+    it("renders no source rows when hidden, the title says only 额度, and the subscription entry still works", () => {
       const { container } = render(<EdgeQuotaSection quota={quota()} language="zh-CN" initialHidden />);
       expect(container.querySelectorAll(".ep-quota > .eq-row")).toHaveLength(0);
-      expect(container.querySelector(".eq-quota-toggle strong")?.textContent).toBe("额度 · Codex 42%");
-      expect(container.querySelector(".eq-low")?.className).not.toContain("is-alert");
+      expect(container.querySelector(".eq-quota-toggle strong")?.textContent).toBe("额度");
+      expect(container.querySelector(".eq-low")).toBeNull();
       fireEvent.click(container.querySelector(".eq-subs-toggle")!);
       expect(container.querySelector(".eq-subs")).not.toBeNull();
     });
 
-    it("turns the summary red at 20 % or less and picks the lowest source", () => {
-      const snapshots = mockProviderSnapshots();
-      snapshots[1] = { ...snapshots[1], weeklyWindow: { ...snapshots[1].weeklyWindow!, remainingPercent: 18 } };
-      const { container } = render(<EdgeQuotaSection quota={{ ...quota(), snapshots }} language="zh-CN" initialHidden />);
-      expect(container.querySelector(".eq-quota-toggle strong")?.textContent).toBe("额度 · Claude 18%");
-      expect(container.querySelector(".eq-low")?.className).toContain("is-alert");
+    it("says Quota in English when hidden", () => {
+      const { container } = render(<EdgeQuotaSection quota={quota()} language="en" initialHidden />);
+      expect(container.querySelector(".eq-quota-toggle strong")?.textContent).toBe("Quota");
     });
 
-    it("just says 额度 without percentages, and the caret toggle remembers the hidden state", () => {
+    it("caret toggle remembers the hidden state", () => {
       const { container } = render(<EdgeQuotaSection quota={{ ...quota(), snapshots: [] }} language="zh-CN" initialHidden />);
       expect(container.querySelector(".eq-quota-toggle strong")?.textContent).toBe("额度");
       cleanup();
