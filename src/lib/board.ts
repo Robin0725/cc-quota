@@ -5,6 +5,8 @@ export const BOARD_POLL_MS = 60_000;
 
 export const isTodo = (card: BoardCard): boolean => card.状态 === "待办";
 export const isWait = (card: BoardCard): boolean => card.状态 === "等你";
+/** 知会: told only, nothing to do; not counted as a todo. */
+export const isNotice = (card: BoardCard): boolean => card.状态 === "知会";
 
 export interface ProjectRow {
   name: string;
@@ -72,6 +74,8 @@ export function mockBoard(today: Date = new Date()): BoardData {
       card(7, "TapTap 商店页素材", "自走棋", "宣发", "待办"),
       card(8, "手机端字太小", "自走棋", "界面", "待办"),
       card(9, "旧版节点清理", "九幽夜巡", "美术", "待办"),
+      card(13, "知会：互动批代改点穿判定", "僵尸列车", "玩法", "知会"),
+      card(14, "知会：画风改国潮，配方待重审", "不渡", "光影", "知会"),
       card(10, "离火符特效验收", "不渡", "特效", "等你"),
       card(11, "掉率表要再核一遍", "僵尸列车", "玩法", "等你"),
       card(12, "手机端按钮尺寸拍板", "自走棋", "界面", "等你"),

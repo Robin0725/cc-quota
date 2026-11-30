@@ -222,7 +222,7 @@ export interface BoardCard {
   标题: string;
   项目: string;
   线: string;
-  /** 待办 or 等你 (a decision page card: only to look at). */
+  /** 待办, 等你 (a decision page card: only to look at) or 知会 (told only: greyed, one click to acknowledge). */
   状态: string;
   来源: string;
   日期: string | null;

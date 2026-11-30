@@ -71,7 +71,7 @@ describe("task drawer", () => {
 
   it("rows: counts, paused project unticked, empty project disabled, desk tag", () => {
     const { container } = panel();
-    const names = [...container.querySelectorAll(".bt-row:not(.bt-row--wait)")].map((n) => text(n.querySelector(".bt-row-name")));
+    const names = [...container.querySelectorAll(".bt-row:not(.bt-row--wait):not(.bt-row--notice)")].map((n) => text(n.querySelector(".bt-row-name")));
     expect(names).toEqual(["不渡", "永夜挽歌", "僵尸列车", "自走棋", "九幽夜巡（暂停）", "工具间"]);
     expect(text(row(container, "不渡").querySelector(".bt-row-num"))).toBe("3");
     expect(box(container, "不渡").checked).toBe(true);
@@ -175,6 +175,17 @@ describe("task drawer", () => {
     expect(container.querySelector(".bt-row--wait")).toBeNull();
     expect(text(container.querySelector(".bt-missed"))).toBe("漏读 2");
     click(container.querySelector(".bt-refresh"));
+    await waitFor(() => expect(bridge.fetchBoard).toHaveBeenCalledWith(true));
+  });
+
+  it("notices sit in their own greyed row, are not counted, and 知道了 closes that one card", async () => {
+    const { container } = panel();
+    const section = container.querySelector(".bt-row--notice")!;
+    expect(text(section.querySelector(".bt-row-name"))).toBe("知会 2");
+    expect(text(container.querySelector(".bt-dock-num"))).toBe("9");
+    click(section.querySelector(".bt-caret"));
+    click(section.querySelector(".bt-ack"));
+    await waitFor(() => expect(bridge.runBoardAction).toHaveBeenCalledWith("知道了", ["/Users/robin/Documents/工具间/线页.md"]));
     await waitFor(() => expect(bridge.fetchBoard).toHaveBeenCalledWith(true));
   });
 });

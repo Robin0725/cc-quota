@@ -12,7 +12,7 @@ const RUN_BUDGET: Duration = Duration::from_secs(60);
 /// The launch button may start several command-desk windows and write a hand-off note; give it up to 90 s.
 const ACTION_BUDGET: Duration = Duration::from_secs(90);
 /// The only sub-commands the sidebar may pass to `派.py`.
-pub const ACTIONS: [&str; 1] = ["启动"];
+pub const ACTIONS: [&str; 2] = ["启动", "知道了"];
 
 fn data_path() -> Option<PathBuf> {
     dirs::home_dir().map(|home| home.join(".cache/claude-tools/看板/看板.json"))
@@ -125,7 +125,7 @@ async fn run_dispatch(script: &Path, action: &str, args: &[String]) -> BoardActi
     }
 }
 
-/// Sidebar buttons: only the four whitelisted `派.py` sub-commands, then the collector re-runs so
+/// Sidebar buttons: only the whitelisted `派.py` sub-commands, then the collector re-runs so
 /// the next read of the JSON already shows the change.
 #[tauri::command]
 pub async fn run_board_action(action: String, args: Vec<String>) -> BoardActionResult {
@@ -167,6 +167,7 @@ mod tests {
     #[test]
     fn only_whitelisted_actions_are_known() {
         assert!(ACTIONS.contains(&"启动"));
+        assert!(ACTIONS.contains(&"知道了"));
         assert!(!ACTIONS.contains(&"给指挥台"));
         assert!(!ACTIONS.contains(&"收件"));
         assert!(!ACTIONS.contains(&"rm"));

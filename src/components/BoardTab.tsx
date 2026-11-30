@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowsClockwise, ArrowsInSimple, ArrowsOutSimple, CaretDown, CaretRight } from "@phosphor-icons/react";
-import { agoText, boardSummary, isWait, projectRows } from "../lib/board";
+import { agoText, boardSummary, isNotice, isWait, projectRows } from "../lib/board";
 import { fetchBoard, runBoardAction } from "../lib/bridge";
 import { copy } from "../lib/i18n";
 import type { BoardData, Language } from "../types";
@@ -65,6 +65,22 @@ export function BoardTab({ data, language, onData, onNotice, onSent, full, onTog
   const handOver = picked.reduce((sum, row) => sum + row.fresh.length, 0);
   const waiting = (data?.卡 ?? []).filter(isWait);
   const WAIT_KEY = "\u0000wait";
+  const notices = (data?.卡 ?? []).filter(isNotice);
+  const NOTICE_KEY = "\u0000notice";
+
+  const acknowledge = async (path: string) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const result = await runBoardAction("知道了", [path]);
+      if (!result.ok) onNotice({ text: result.msg || t.boardActionFailed, ok: false });
+      await refresh();
+    } catch (error) {
+      onNotice({ text: `${t.boardActionFailed}：${String(error)}`, ok: false });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const launch = async () => {
     if (busy || handOver === 0) return;
@@ -150,6 +166,30 @@ export function BoardTab({ data, language, onData, onNotice, onSent, full, onTog
                   <li key={card.id} className="bt-item">
                     <span className="bt-item-title" title={card.标题}>{card.标题}</span>
                     <span className="bt-item-meta">{[card.项目, monthDay(card.日期)].filter(Boolean).join(" · ")}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </section>
+        ) : null}
+        {notices.length > 0 ? (
+          <section className="bt-row bt-row--notice" aria-label={t.boardNoticeRow(notices.length)}>
+            <div className="bt-row-head">
+              <span className="bt-row-name">{t.boardNoticeRow(notices.length)}</span>
+              <small className="bt-wait-hint">{t.boardNoticeHint}</small>
+              <button type="button" className="bt-caret" aria-expanded={open.has(NOTICE_KEY)} aria-label={t.boardExpandProject(t.boardNoticeRow(notices.length))} onClick={() => setOpen((value) => toggled(value, NOTICE_KEY))}>
+                {open.has(NOTICE_KEY) ? <CaretDown size={11} weight="bold" aria-hidden="true" /> : <CaretRight size={11} weight="bold" aria-hidden="true" />}
+              </button>
+            </div>
+            {open.has(NOTICE_KEY) ? (
+              <ul className="bt-items">
+                {notices.map((card) => (
+                  <li key={card.id} className="bt-item bt-item--notice">
+                    <div className="bt-notice-text">
+                      <span className="bt-item-title" title={card.标题}>{card.标题}</span>
+                      <span className="bt-item-meta">{[card.项目, card.线 && card.线 !== "—" ? card.线 : "", monthDay(card.日期)].filter(Boolean).join(" · ")}</span>
+                    </div>
+                    {card.路径 ? <button type="button" className="bt-ack" disabled={busy} onClick={() => void acknowledge(card.路径!)}>{t.boardNoticeAck}</button> : null}
                   </li>
                 ))}
               </ul>

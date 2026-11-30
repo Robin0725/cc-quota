@@ -992,6 +992,12 @@ button.sub-chip--critical:hover { background: #ad2a1a; }
 .bt-item-title { min-width: 0; overflow-wrap: anywhere; color: var(--bt-title); font-size: 12px; font-weight: 640; }
 .bt-item-meta { color: var(--ep-muted); font-size: 11px; font-weight: 600; white-space: nowrap; }
 .bt-row--wait .bt-row-name { color: var(--bt-wait); }
+.bt-row--notice .bt-row-name, .bt-row--notice .bt-item-title { color: var(--ep-muted); }
+.bt-row--notice .bt-items { padding-left: 4px; }
+.bt-item--notice { flex-wrap: nowrap; align-items: center; gap: 8px; }
+.bt-notice-text { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; }
+.bt-ack { flex: 0 0 auto; margin: 0; padding: 3px 8px; border: 1px solid currentColor; border-radius: 7px; color: var(--ep-muted); background: transparent; font: inherit; font-size: 11px; font-weight: 700; white-space: nowrap; cursor: pointer; }
+.bt-ack:disabled { opacity: 0.4; cursor: default; }
 .bt-row--wait .bt-dot { flex: 0 0 auto; width: 9px; height: 9px; margin: 0 3px; border-radius: 50%; background: var(--bt-wait); }
 .bt-wait-hint { margin-left: auto; min-width: 0; overflow: hidden; color: var(--ep-muted); font-size: 11px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .bt-launch-mode { flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; gap: 3px; min-width: 0; color: var(--ep-muted); font-size: 11px; font-weight: 600; }
